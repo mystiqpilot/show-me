@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- USB class 14 is Video; most UVC devices announce it per interface and
+     use class 239 (miscellaneous) for the device itself. -->
+<resources>
+    <usb-device class="14" />
+    <usb-device class="239" subclass="2" protocol="1" />
+</resources>

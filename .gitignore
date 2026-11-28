@@ -4,3 +4,10 @@
 
 
 
+# Android: build output, local SDK path, sources and results of the native builds
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android/ffmpeg/.work/

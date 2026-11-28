@@ -1,0 +1,255 @@
+package app.fpvrecorder;
+
+import android.Manifest;
+import android.app.AlertDialog;
+import android.app.NativeActivity;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbManager;
+import android.media.MediaScannerConnection;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.text.InputType;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The Android shell of FPV Recorder. The app itself is the Rust library named in the manifest;
+ * this class gives it what only Java can reach: the app's folders, USB devices and their
+ * permission, a text dialog with the system keyboard, and the gallery.
+ *
+ * The Rust side calls the public methods below by name (src/platform.rs, src/capture/android.rs):
+ * keep names and signatures in step.
+ */
+public class MainActivity extends NativeActivity {
+    private static final String TAG = "fpv";
+    private static final String ACTION_USB_PERMISSION = "app.fpvrecorder.USB_PERMISSION";
+
+    private final Map<String, UsbDeviceConnection> connections = new HashMap<>();
+    /** Devices whose permission dialog was already shown, so it is not shown again each second. */
+    private final Set<String> asked = new HashSet<>();
+    private final Map<Integer, String> promptResults = new ConcurrentHashMap<>();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        // Before the native library loads: it reads these when it starts.
+        exportEnvironment();
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        hideSystemBars();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, 1);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            hideSystemBars();
+        }
+    }
+
+    private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.systemBars());
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    // ---- Environment for the native side ---------------------------------------------------
+
+    private void exportEnvironment() {
+        setenv("FPV_CONFIG", new File(getFilesDir(), "config.toml").getPath());
+        setenv("FPV_FFMPEG", new File(getApplicationInfo().nativeLibraryDir, "libffmpeg.so").getPath());
+        setenv("FPV_RECORD_DIR", recordDir().getPath());
+        setenv("TMPDIR", getCacheDir().getPath());
+        setenv("HOME", getFilesDir().getPath());
+        // Test hooks: am start -n app.fpvrecorder/.MainActivity --es FPV_TEST_SOURCE pattern
+        Bundle extras = getIntent().getExtras();
+        if (extras != null) {
+            for (String key : extras.keySet()) {
+                Object value = extras.get(key);
+                if (key.startsWith("FPV_") && value != null) {
+                    setenv(key, value.toString());
+                }
+            }
+        }
+    }
+
+    private static void setenv(String name, String value) {
+        try {
+            Os.setenv(name, value, true);
+        } catch (ErrnoException e) {
+            Log.w(TAG, "cannot set " + name, e);
+        }
+    }
+
+    /**
+     * Movies/FPV, where the gallery finds the files. From Android 11 an app may write its own
+     * videos there without a permission; older versions get the app's own Movies folder.
+     */
+    private File recordDir() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "FPV");
+        }
+        File own = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+        return own != null ? own : new File(getFilesDir(), "Movies");
+    }
+
+    // ---- USB video devices -----------------------------------------------------------------
+
+    private static boolean isVideo(UsbDevice device) {
+        if (device.getDeviceClass() == UsbConstants.USB_CLASS_VIDEO) {
+            return true;
+        }
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            if (device.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_VIDEO) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** One line per connected USB video device: its system name, a tab, the name to show. */
+    public synchronized String usbVideoDevices() {
+        UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+        StringBuilder out = new StringBuilder();
+        Set<String> present = new HashSet<>();
+        if (manager != null) {
+            for (UsbDevice device : manager.getDeviceList().values()) {
+                if (!isVideo(device)) {
+                    continue;
+                }
+                present.add(device.getDeviceName());
+                String label = device.getProductName();
+                if (label == null || label.trim().isEmpty()) {
+                    label = String.format("USB video %04x:%04x", device.getVendorId(), device.getProductId());
+                }
+                out.append(device.getDeviceName()).append('\t').append(label.trim()).append('\n');
+            }
+        }
+        // A device that was unplugged may be asked about again when it returns.
+        asked.retainAll(present);
+        return out.toString();
+    }
+
+    /**
+     * Opens the device for the native USB code. Returns its file descriptor, -1 while the user
+     * has not allowed the device yet (the system's question is shown once), -2 if it is gone or
+     * cannot be opened.
+     */
+    public synchronized int openUsb(String name) {
+        UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+        UsbDevice device = manager == null ? null : manager.getDeviceList().get(name);
+        if (device == null) {
+            return -2;
+        }
+        if (!manager.hasPermission(device)) {
+            if (asked.add(name)) {
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                Intent answer = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
+                manager.requestPermission(device, PendingIntent.getBroadcast(this, 0, answer, flags));
+            }
+            return -1;
+        }
+        closeUsb(name);
+        UsbDeviceConnection connection = manager.openDevice(device);
+        if (connection == null) {
+            return -2;
+        }
+        connections.put(name, connection);
+        return connection.getFileDescriptor();
+    }
+
+    public synchronized void closeUsb(String name) {
+        UsbDeviceConnection connection = connections.remove(name);
+        if (connection != null) {
+            connection.close();
+        }
+    }
+
+    // ---- Text entry ------------------------------------------------------------------------
+
+    /** Asks for a line of text with the system keyboard; the answer is fetched by id. */
+    public void promptText(final int id, final String title, final String value, final boolean password) {
+        runOnUiThread(() -> {
+            final EditText input = new EditText(this);
+            input.setSingleLine(true);
+            input.setInputType(password
+                    ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            // Keep the dialog in view on a sideways phone instead of the keyboard's
+            // full-screen editor, and let the keyboard's own "done" key confirm.
+            input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            input.setText(value);
+            input.setSelection(input.getText().length());
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok,
+                            (d, which) -> promptResults.put(id, "T" + input.getText()))
+                    .setNegativeButton(android.R.string.cancel, (d, which) -> promptResults.put(id, "C"))
+                    .setOnCancelListener(d -> promptResults.put(id, "C"))
+                    .create();
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setSoftInputMode(
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            input.setOnEditorActionListener((view, action, event) -> {
+                if (action != EditorInfo.IME_ACTION_DONE) {
+                    return false;
+                }
+                promptResults.put(id, "T" + input.getText());
+                dialog.dismiss();
+                return true;
+            });
+            dialog.show();
+            input.requestFocus();
+        });
+    }
+
+    /** "T" + text when confirmed, "C" when dismissed, null while the dialog is open. */
+    public String takePromptResult(int id) {
+        return promptResults.remove(id);
+    }
+
+    // ---- Gallery ---------------------------------------------------------------------------
+
+    /** Makes a finished recording visible to the gallery and to a PC over USB. */
+    public void scanFile(String path) {
+        MediaScannerConnection.scanFile(getApplicationContext(), new String[] {path}, null, null);
+    }
+}

@@ -24,6 +24,8 @@ pub enum Encoder {
     Nvenc,
     Qsv,
     Amf,
+    /// The phone's own encoder (Android).
+    MediaCodec,
 }
 
 impl Encoder {
@@ -33,6 +35,7 @@ impl Encoder {
             Encoder::Nvenc => "NVENC",
             Encoder::Qsv => "Quick Sync",
             Encoder::Amf => "AMF",
+            Encoder::MediaCodec => "MediaCodec",
         }
     }
 
@@ -42,13 +45,14 @@ impl Encoder {
             "nvenc" => Some(Encoder::Nvenc),
             "qsv" => Some(Encoder::Qsv),
             "amf" => Some(Encoder::Amf),
+            "mediacodec" => Some(Encoder::MediaCodec),
             _ => None,
         }
     }
 
     fn pix_fmt(self) -> &'static str {
         match self {
-            Encoder::Qsv => "nv12",
+            Encoder::Qsv | Encoder::MediaCodec => "nv12",
             _ => "yuv420p",
         }
     }
@@ -64,6 +68,9 @@ impl Encoder {
             Encoder::Amf => {
                 vec!["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24"]
             }
+            // Phone encoders have no quality mode in common; a generous
+            // bitrate does for a recording.
+            Encoder::MediaCodec => vec!["-c:v", "h264_mediacodec", "-b:v", "10M"],
         }
     }
 
@@ -74,6 +81,7 @@ impl Encoder {
             Encoder::Nvenc => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr"],
             Encoder::Qsv => vec!["-c:v", "h264_qsv", "-preset", "veryfast"],
             Encoder::Amf => vec!["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cbr"],
+            Encoder::MediaCodec => vec!["-c:v", "h264_mediacodec"],
         }
         .into_iter()
         .map(String::from)
@@ -370,7 +378,9 @@ fn feed(
         let _ = events.send(SinkEvent::Failed { streaming, message });
     }
     if let Output::Record { path, to_mp4, .. } = &spec.output {
-        let has_data = std::fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false);
+        // After a failed start the file holds a header at most: not worth keeping.
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let has_data = if ok { size > 0 } else { size > 8 * 1024 };
         if !has_data {
             let _ = std::fs::remove_file(path);
         } else if ok && *to_mp4 {
@@ -520,30 +530,43 @@ fn run_quiet(ffmpeg: &Path, args: &[&str], limit: Duration) -> Option<(bool, Str
 /// Finds a hardware H.264 encoder that really works on this machine by
 /// encoding a few frames with it. Falls back to x264.
 pub fn probe_encoder(ffmpeg: &Path) -> Encoder {
-    let candidates: &[Encoder] = if cfg!(windows) {
+    let candidates: &[Encoder] = if cfg!(target_os = "android") {
+        &[Encoder::MediaCodec]
+    } else if cfg!(windows) {
         &[Encoder::Nvenc, Encoder::Qsv, Encoder::Amf]
     } else {
         &[Encoder::Nvenc, Encoder::Qsv]
     };
+    // The test writes a real Matroska file and looks at its size: an encoder
+    // can start fine and still deliver nothing (seen with Android's software
+    // encoder), and ffmpeg then exits without an error.
+    let file = std::env::temp_dir().join(format!("fpv-encoder-test-{}.mkv", std::process::id()));
+    let out = file.to_string_lossy().into_owned();
+    let mut found = Encoder::X264;
     for &encoder in candidates {
         let mut args = vec![
             "-hide_banner",
             "-loglevel",
             "error",
+            "-y",
             "-f",
             "lavfi",
             "-i",
             "testsrc2=size=1280x720:rate=30",
             "-frames:v",
-            "8",
+            "15",
         ];
         args.extend(encoder.quality_args());
-        args.extend(["-pix_fmt", encoder.pix_fmt(), "-f", "null", "-"]);
-        if run_quiet(ffmpeg, &args, Duration::from_secs(10)).is_some_and(|(ok, _)| ok) {
-            return encoder;
+        args.extend(["-pix_fmt", encoder.pix_fmt(), "-g", "60", "-f", "matroska", &out]);
+        let ran = run_quiet(ffmpeg, &args, Duration::from_secs(10)).is_some_and(|(ok, _)| ok);
+        let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(&file);
+        if ran && size > 8 * 1024 {
+            found = encoder;
+            break;
         }
     }
-    Encoder::X264
+    found
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -556,6 +579,9 @@ pub struct AudioDevice {
 
 /// Audio inputs as ffmpeg sees them.
 pub fn list_audio(ffmpeg: &Path) -> Vec<AudioDevice> {
+    if cfg!(target_os = "android") {
+        return Vec::new(); // the bundled ffmpeg has no audio input there
+    }
     let limit = Duration::from_secs(5);
     if cfg!(windows) {
         let args = ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"];

@@ -399,6 +399,7 @@ impl Worker {
                 SinkEvent::Saved(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     log::info!("saved {}", path.display());
+                    crate::platform::media_scan(&path);
                     self.toast(format!("Saved {name}"));
                 }
                 SinkEvent::Failed { streaming: false, message } => {

@@ -1,14 +1,18 @@
-//! The window: the picture, a right-click menu and a few overlays. No panels.
+//! The window: the picture, a right-click (on a phone: long-press) menu and
+//! a few overlays. No panels.
 
+#[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "android"))]
 use crossbeam_channel::Receiver;
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, TextureOptions, Vec2, pos2, vec2};
 
 use crate::config::{Aspect, AutoRecord, Config, Corner, Overlay, Quality};
 use crate::engine::{Cmd, Engine, Status, StreamState};
 use crate::overlay;
+use crate::platform::{self, PromptState};
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
@@ -19,6 +23,17 @@ struct StreamDraft {
     key: String,
     kbps: u32,
 }
+
+/// Which text a native text dialog on a phone is for.
+#[derive(Clone, Copy)]
+enum PromptTarget {
+    OverlayText,
+    StreamUrl,
+    StreamKey,
+}
+
+/// What a text field wants asked: target, dialog title, current value, hidden.
+type Ask = Option<(PromptTarget, &'static str, String, bool)>;
 
 pub struct App {
     engine: Engine,
@@ -31,6 +46,9 @@ pub struct App {
     stream_dialog: Option<StreamDraft>,
     /// The badge being edited; shown live on the picture until "Done".
     overlay_dialog: Option<Overlay>,
+    /// A native text dialog that is open on a phone.
+    pending_prompt: Option<(PromptTarget, platform::Prompt)>,
+    #[cfg(not(target_os = "android"))]
     folder_pick: Option<Receiver<Option<PathBuf>>>,
 }
 
@@ -45,6 +63,8 @@ impl App {
             last_pointer_move: Instant::now(),
             stream_dialog: None,
             overlay_dialog: None,
+            pending_prompt: None,
+            #[cfg(not(target_os = "android"))]
             folder_pick: None,
         }
     }
@@ -106,17 +126,24 @@ impl App {
         }
     }
 
+    /// The menu, scrolling where the screen is lower than it (a phone held
+    /// sideways).
     fn menu(&mut self, ui: &mut egui::Ui, status: &Status, config: &Config) {
+        let room = ui.ctx().content_rect().height() - 24.0;
+        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| self.menu_items(ui, status, config));
+    }
+
+    fn menu_items(&mut self, ui: &mut egui::Ui, status: &Status, config: &Config) {
         ui.set_min_width(230.0);
         let recording = status.recording.is_some();
         let can_record = status.ffmpeg_found && (status.device.is_some() || recording);
 
         let label = if recording { "Stop recording" } else { "Record" };
-        if ui.add_enabled(can_record, egui::Button::new(label).shortcut_text("R")).clicked() {
+        if ui.add_enabled(can_record, menu_item(label, "R")).clicked() {
             self.engine.send(Cmd::ToggleRecord);
             ui.close();
         }
-        if ui.add_enabled(recording, egui::Button::new("Split now").shortcut_text("S")).clicked() {
+        if ui.add_enabled(recording, menu_item("Split now", "S")).clicked() {
             self.engine.send(Cmd::Split);
             ui.close();
         }
@@ -156,6 +183,8 @@ impl App {
                 }
             }
         });
+        // No sound on a phone yet: the bundled ffmpeg has no audio input there.
+        #[cfg(not(target_os = "android"))]
         ui.menu_button("Sound", |ui| {
             if ui.radio(config.audio.is_empty(), "None").clicked() {
                 self.engine.configure(|c| c.audio.clear());
@@ -169,16 +198,21 @@ impl App {
                 }
             }
         });
-        if ui.button("Recordings folder…").clicked() {
-            self.pick_folder(ui.ctx(), config);
-            ui.close();
+        #[cfg(not(target_os = "android"))]
+        {
+            if ui.button("Recordings folder…").clicked() {
+                self.pick_folder(ui.ctx(), config);
+                ui.close();
+            }
+            if ui.button("Open recordings folder").clicked() {
+                let dir = config.record_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open::that_detached(&dir);
+                ui.close();
+            }
         }
-        if ui.button("Open recordings folder").clicked() {
-            let dir = config.record_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = open::that_detached(&dir);
-            ui.close();
-        }
+        #[cfg(target_os = "android")]
+        ui.weak(format!("Saved to {}", config.record_dir().display()));
 
         ui.separator();
         let streaming = status.stream != StreamState::Off;
@@ -242,7 +276,7 @@ impl App {
         });
         let shown = config.overlay.show && !config.overlay.text.trim().is_empty();
         let label = if shown { "Hide overlay" } else { "Show overlay" };
-        if ui.add(egui::Button::new(label).shortcut_text("O")).clicked() {
+        if ui.add(menu_item(label, "O")).clicked() {
             self.toggle_overlay(config);
             ui.close();
         }
@@ -250,26 +284,62 @@ impl App {
             self.overlay_dialog = Some(config.overlay.clone());
             ui.close();
         }
-        let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let label = if fullscreen { "Leave full screen" } else { "Full screen" };
-        if ui.add(egui::Button::new(label).shortcut_text("F11")).clicked() {
-            Self::toggle_fullscreen(ui.ctx());
-            ui.close();
+        // A phone app is always full screen and is left with the system's keys.
+        if !platform::TOUCH {
+            let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            let label = if fullscreen { "Leave full screen" } else { "Full screen" };
+            if ui.add(menu_item(label, "F11")).clicked() {
+                Self::toggle_fullscreen(ui.ctx());
+                ui.close();
+            }
         }
         let label = if config.show_stats { "Hide statistics" } else { "Show statistics" };
-        if ui.add(egui::Button::new(label).shortcut_text("I")).clicked() {
+        if ui.add(menu_item(label, "I")).clicked() {
             let show = !config.show_stats;
             self.engine.configure(|c| c.show_stats = show);
             ui.close();
         }
 
-        ui.separator();
-        if ui.button("Quit").clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        if !platform::TOUCH {
+            ui.separator();
+            if ui.button("Quit").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Takes the answer of a native text dialog into the dialog it was for.
+    fn poll_prompt(&mut self) {
+        let Some((target, prompt)) = &self.pending_prompt else { return };
+        let (target, state) = (*target, prompt.poll());
+        let text = match state {
+            PromptState::Open => return,
+            PromptState::Cancelled => None,
+            PromptState::Done(text) => Some(text),
+        };
+        self.pending_prompt = None;
+        let Some(text) = text else { return };
+        match target {
+            PromptTarget::OverlayText => {
+                if let Some(draft) = &mut self.overlay_dialog {
+                    draft.text = text;
+                }
+            }
+            PromptTarget::StreamUrl => {
+                if let Some(draft) = &mut self.stream_dialog {
+                    draft.url = text;
+                }
+            }
+            PromptTarget::StreamKey => {
+                if let Some(draft) = &mut self.stream_dialog {
+                    draft.key = text;
+                }
+            }
         }
     }
 
     /// The folder dialog runs on its own thread so the picture keeps moving.
+    #[cfg(not(target_os = "android"))]
     fn pick_folder(&mut self, ctx: &egui::Context, config: &Config) {
         if self.folder_pick.is_some() {
             return;
@@ -289,6 +359,7 @@ impl App {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn poll_folder_pick(&mut self) {
         let Some(rx) = &self.folder_pick else { return };
         match rx.try_recv() {
@@ -308,21 +379,24 @@ impl App {
         let Some(draft) = &mut self.stream_dialog else { return };
         let mut save = false;
         let mut close = false;
+        let mut ask: Ask = None;
+        let (anchor, offset, _) = dialog_place(ctx);
         egui::Window::new("Stream settings")
+            .title_bar(!platform::TOUCH)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .anchor(anchor, offset)
             .show(ctx, |ui| {
                 egui::Grid::new("stream-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                     ui.label("Server");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.url)
-                            .hint_text("rtmps://a.rtmps.youtube.com/live2")
-                            .desired_width(340.0),
-                    );
+                    if text_field(ui, &mut draft.url, "rtmps://a.rtmps.youtube.com/live2", false, 340.0) {
+                        ask = Some((PromptTarget::StreamUrl, "Server", draft.url.clone(), false));
+                    }
                     ui.end_row();
                     ui.label("Stream key");
-                    ui.add(egui::TextEdit::singleline(&mut draft.key).password(true).desired_width(340.0));
+                    if text_field(ui, &mut draft.key, "", true, 340.0) {
+                        ask = Some((PromptTarget::StreamKey, "Stream key", draft.key.clone(), true));
+                    }
                     ui.end_row();
                     ui.label("Bitrate");
                     ui.add(
@@ -350,6 +424,11 @@ impl App {
         if save || close {
             self.stream_dialog = None;
         }
+        if let Some((target, title, value, password)) = ask
+            && let Some(prompt) = platform::prompt_text(title, &value, password)
+        {
+            self.pending_prompt = Some((target, prompt));
+        }
     }
 
     /// The badge's settings. Every change shows on the picture at once and
@@ -357,52 +436,59 @@ impl App {
     fn overlay_dialog(&mut self, ctx: &egui::Context) {
         let Some(draft) = &mut self.overlay_dialog else { return };
         let mut done = false;
+        let mut ask: Ask = None;
+        let (anchor, offset, room) = dialog_place(ctx);
         egui::Window::new("Overlay")
+            .title_bar(!platform::TOUCH)
             .collapsible(false)
             .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .anchor(anchor, offset)
             .show(ctx, |ui| {
-                ui.checkbox(&mut draft.show, "Show on screen");
-                ui.add_space(4.0);
-                egui::Grid::new("overlay-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label("Text");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.text)
-                            .hint_text("Callsign")
-                            .desired_width(260.0),
-                    );
-                    ui.end_row();
-                    ui.label("Corner");
-                    egui::ComboBox::from_id_salt("overlay-corner")
-                        .selected_text(draft.position.label())
-                        .show_ui(ui, |ui| {
-                            for corner in Corner::ALL {
-                                ui.selectable_value(&mut draft.position, corner, corner.label());
-                            }
+                // The fields scroll where the screen is lower than they are;
+                // the buttons under them always stay in reach.
+                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                    ui.checkbox(&mut draft.show, "Show on screen");
+                    ui.add_space(4.0);
+                    egui::Grid::new("overlay-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                        ui.label("Text");
+                        if text_field(ui, &mut draft.text, "Callsign", false, 260.0) {
+                            ask = Some((PromptTarget::OverlayText, "Callsign", draft.text.clone(), false));
+                        }
+                        ui.end_row();
+                        ui.label("Corner");
+                        egui::ComboBox::from_id_salt("overlay-corner")
+                            .selected_text(draft.position.label())
+                            .show_ui(ui, |ui| {
+                                for corner in Corner::ALL {
+                                    ui.selectable_value(&mut draft.position, corner, corner.label());
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Size");
+                        ui.add(egui::Slider::new(&mut draft.size, 3.0..=25.0).fixed_decimals(1).suffix(" %"));
+                        ui.end_row();
+                        ui.label("Background opacity");
+                        ui.add(
+                            egui::Slider::new(&mut draft.opacity, 0.0..=100.0).fixed_decimals(1).suffix(" %"),
+                        );
+                        ui.end_row();
+                        ui.label("Corner rounding");
+                        ui.add(egui::Slider::new(&mut draft.radius, 0.0..=114.0).step_by(1.0).suffix(" px"));
+                        ui.end_row();
+                        ui.label("Border width");
+                        ui.add(egui::Slider::new(&mut draft.border, 0.0..=30.0).step_by(0.5).suffix(" px"));
+                        ui.end_row();
+                        ui.label("Colours");
+                        ui.horizontal(|ui| {
+                            color_button(ui, &mut draft.text_color, "Text");
+                            color_button(ui, &mut draft.bg_color, "Background");
+                            color_button(ui, &mut draft.border_color, "Border");
                         });
-                    ui.end_row();
-                    ui.label("Size");
-                    ui.add(egui::Slider::new(&mut draft.size, 3.0..=25.0).fixed_decimals(1).suffix(" %"));
-                    ui.end_row();
-                    ui.label("Background opacity");
-                    ui.add(egui::Slider::new(&mut draft.opacity, 0.0..=100.0).fixed_decimals(1).suffix(" %"));
-                    ui.end_row();
-                    ui.label("Corner rounding");
-                    ui.add(egui::Slider::new(&mut draft.radius, 0.0..=114.0).step_by(1.0).suffix(" px"));
-                    ui.end_row();
-                    ui.label("Border width");
-                    ui.add(egui::Slider::new(&mut draft.border, 0.0..=30.0).step_by(0.5).suffix(" px"));
-                    ui.end_row();
-                    ui.label("Colours");
-                    ui.horizontal(|ui| {
-                        color_button(ui, &mut draft.text_color, "Text");
-                        color_button(ui, &mut draft.bg_color, "Background");
-                        color_button(ui, &mut draft.border_color, "Border");
+                        ui.end_row();
                     });
-                    ui.end_row();
+                    ui.add_space(4.0);
+                    ui.weak("Shown on screen only: recordings and the stream stay clean.");
                 });
-                ui.add_space(4.0);
-                ui.weak("Shown on screen only: recordings and the stream stay clean.");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     done = ui.button("Done").clicked();
@@ -418,6 +504,11 @@ impl App {
             let overlay = draft.clone();
             self.engine.configure(|c| c.overlay = overlay);
             self.overlay_dialog = None;
+        }
+        if let Some((target, title, value, password)) = ask
+            && let Some(prompt) = platform::prompt_text(title, &value, password)
+        {
+            self.pending_prompt = Some((target, prompt));
         }
     }
 
@@ -551,7 +642,9 @@ impl eframe::App for App {
         if status.device.is_none() {
             self.have_picture = false;
         }
+        #[cfg(not(target_os = "android"))]
         self.poll_folder_pick();
+        self.poll_prompt();
         self.shortcuts(&ctx, &config);
 
         let rect = ui.max_rect();
@@ -588,7 +681,7 @@ impl eframe::App for App {
                 painter.text(
                     rect.center() + vec2(0.0, 34.0),
                     Align2::CENTER_CENTER,
-                    "Right-click for the menu",
+                    if platform::TOUCH { "Touch and hold for the menu" } else { "Right-click for the menu" },
                     FontId::proportional(14.0),
                     Color32::from_gray(120),
                 );
@@ -598,7 +691,7 @@ impl eframe::App for App {
         let badge = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
         self.overlays(&painter, rect, badge, &status, &config);
 
-        if response.double_clicked() {
+        if response.double_clicked() && !platform::TOUCH {
             Self::toggle_fullscreen(&ctx);
         }
         if response.secondary_clicked() {
@@ -656,6 +749,42 @@ fn clock(elapsed: Duration) -> String {
     } else {
         format!("{:02}:{:02}", s / 60, s % 60)
     }
+}
+
+/// Where a settings dialog goes and how tall its fields may be. Centred on a
+/// desktop. On a phone at the right edge, so the left of the picture (and a
+/// badge there) stays in view.
+fn dialog_place(ctx: &egui::Context) -> (Align2, Vec2, f32) {
+    let height = ctx.content_rect().height();
+    if platform::TOUCH {
+        (Align2::RIGHT_CENTER, vec2(-8.0, 0.0), height - 96.0)
+    } else {
+        (Align2::CENTER_CENTER, Vec2::ZERO, height - 140.0)
+    }
+}
+
+/// A menu row; the key that does the same is shown where there is a keyboard.
+fn menu_item<'a>(label: &'a str, key: &'a str) -> egui::Button<'a> {
+    let button = egui::Button::new(label);
+    if platform::TOUCH { button } else { button.shortcut_text(key) }
+}
+
+/// A line of text: an ordinary field on a desktop; on a phone a button with
+/// the value, because the phone's keyboard only works in the system's own
+/// dialog. Returns true when that dialog should open.
+fn text_field(ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool, width: f32) -> bool {
+    if !platform::TOUCH {
+        ui.add(egui::TextEdit::singleline(value).hint_text(hint).password(password).desired_width(width));
+        return false;
+    }
+    let shown = if value.is_empty() {
+        hint.to_owned()
+    } else if password {
+        "•".repeat(value.chars().count().min(24))
+    } else {
+        value.clone()
+    };
+    ui.add_sized([width, ui.spacing().interact_size.y], egui::Button::new(shown)).clicked()
 }
 
 /// A colour button with its name, for a colour kept as `#rrggbb` text.

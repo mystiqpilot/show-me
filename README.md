@@ -2,8 +2,8 @@
 
 A bare window that shows a UVC video source (analog 5.8 GHz USB receiver, HDMI capture dongle
 on digital goggles, any webcam-class device) with as little delay as possible, and records it:
-one file per flight if you want. Windows and Linux. No panels: everything is in the right-click
-menu.
+one file per flight if you want. Windows, Linux and Android. No panels: everything is in the
+right-click menu (on a phone: touch and hold).
 
 ## Use
 
@@ -56,6 +56,28 @@ picture itself does not need it.
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
 otherwise x264.
 
+## Android
+
+The same app with the receiver on the phone's USB port (OTG).
+
+- Touch and hold the picture for the menu; drag to scroll it. The phone's back and home keys
+  leave the app.
+- Recordings go to `Movies/FPV` (Android 11 and newer) and appear in the gallery.
+- When the receiver is plugged in, Android asks once whether the app may use it. The camera
+  permission the app requests is what Android requires for USB video devices; no built-in
+  camera is used.
+- ffmpeg is inside the APK. Not there yet: sound, recording while the app is in the
+  background.
+
+Build (needs the Android SDK with NDK 27.2, `cargo-ndk` and the Rust Android targets):
+
+```bash
+android/ffmpeg/build.sh        # once: ffmpeg for Android (FFmpeg, x264, mbedTLS from source)
+android/build.sh               # Rust library for arm64-v8a and x86_64, then the debug APK
+```
+
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`.
+
 ## Settings file
 
 `~/.config/fpv-recorder/config.toml` on Linux, `%APPDATA%\fpv-recorder\config.toml` on Windows.
@@ -97,6 +119,12 @@ FPV_TEST_SOURCE=pattern FPV_TEST_SCRIPT=live:8,snow:8,black:6,gone:5 cargo run -
 shows a generated picture that turns into snow, a black screen and an unplugged device in
 turn. `FPV_TEST_SOURCE` may also name a raw `.mjpeg` file. See `src/capture/testsrc.rs`.
 
+## Third-party parts
+
+- libuvc 0.0.7 (BSD) in `third_party/libuvc` and libusb (LGPL-2.1, built by the `libusb1-sys`
+  crate) read the USB receiver on Android.
+- The Android APK carries an ffmpeg program built with x264 (GPL) and mbedTLS (Apache-2.0).
+
 ## Font
 
 The overlay uses Fira Sans ExtraBold 4.301, built into the app. It is licensed under the SIL
@@ -104,7 +132,8 @@ Open Font License 1.1: `assets/fonts/OFL.txt`.
 
 ## Limits
 
-- Formats: MJPEG, YUYV, UYVY, NV12. A device that offers only H.264 is not supported.
+- Formats: MJPEG, YUYV, UYVY, NV12 (Windows: no UYVY). A device that offers only H.264 is not
+  supported.
 - Interlaced analog video is shown as it arrives (no deinterlacing).
 - The stream key is stored in the settings file in plain text and is visible in the process
   list while streaming.

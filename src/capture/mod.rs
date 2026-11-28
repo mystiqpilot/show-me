@@ -1,5 +1,5 @@
-//! Video capture: one small API over V4L2 (Linux), Media Foundation (Windows)
-//! and a built-in test source.
+//! Video capture: one small API over V4L2 (Linux), Media Foundation (Windows),
+//! USB host with libuvc (Android) and a built-in test source.
 
 use std::time::Instant;
 
@@ -8,6 +8,9 @@ use std::time::Instant;
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
+mod platform;
+#[cfg(target_os = "android")]
+#[path = "android.rs"]
 mod platform;
 
 pub mod testsrc;
