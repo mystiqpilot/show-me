@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # FPV_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -52,10 +52,14 @@ quality = "original"' ;;
             cfg="stream_url = \"rtmps://127.0.0.1:$tls_port/live\"
 stream_key = \"testkey\"
 stream_kbps = 2500" ;;
+  overlay)  cfg='auto_record = "connect"'
+            extra='
+[overlay]
+text = "Тест 07"' ;;
   *) echo "unknown run"; exit 2 ;;
 esac
-printf '%s\nshow_stats = true\nrecord_dir = "%s"\nencoder = "%s"\n' \
-  "$cfg" "$out/rec" "${FPV_E2E_ENCODER:-x264}" > "$out/config.toml"
+printf '%s\nshow_stats = true\nrecord_dir = "%s"\nencoder = "%s"\n%s\n' \
+  "$cfg" "$out/rec" "${FPV_E2E_ENCODER:-x264}" "$extra" > "$out/config.toml"
 
 cat > "$out/session.sh" <<SESSION
 #!/bin/bash
@@ -93,6 +97,14 @@ case "$run" in
   mjpeg|original)
     start_x11; sleep 9; shot recording
     x close; wait \$app ;;
+  overlay)
+    start_x11; sleep 5; shot badge           # badge top left, REC and statistics below it
+    x key o; sleep 1; shot hidden            # O hides it
+    x key o; sleep 0.5
+    x rclick 0.3 0.05; sleep 1; shot menu
+    x click 0.354 0.706; sleep 1.5; shot settings   # "Overlay settings…"
+    x key Escape; sleep 1
+    x close; wait \$app ;;
   stream)
     # A local RTMPS endpoint: TLS ends in socat, ffmpeg takes the RTMP publish.
     ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
@@ -124,6 +136,13 @@ probe() {
     -of csv=p=0 "$1" 2>&1 | tr '\n' ' '
   echo " $(basename "$1") $(stat -c %s "$1") bytes"
 }
+# The badge is drawn by the window only: a frame taken from the file must
+# not have it. Saved for a look next to the screenshot.
+if [ "$run" = overlay ]; then
+  for f in "$out"/rec/*; do
+    ffmpeg -hide_banner -loglevel error -y -ss 2 -i "$f" -frames:v 1 "$out/frame-from-file.png"
+  done
+fi
 echo "--- files"
 for f in "$out"/rec/* "$out"/received.flv; do
   [ -e "$f" ] && probe "$f"

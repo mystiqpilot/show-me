@@ -45,6 +45,83 @@ pub enum Container {
     Mkv,
 }
 
+/// Corner of the picture the on-screen badge sits in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// The on-screen badge (a callsign in a corner). It is drawn over the
+/// picture in the window only and never reaches a recording or the stream.
+/// `opacity`, `radius`, `border` and the colours mean the same as in the
+/// callsign badge template: pixels refer to its 228 px tall badge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub show: bool,
+    pub text: String,
+    pub position: Corner,
+    /// Height of the badge in percent of the picture height.
+    pub size: f32,
+    /// Background opacity in percent.
+    pub opacity: f32,
+    /// Corner rounding in template pixels.
+    pub radius: f32,
+    /// Border width in template pixels.
+    pub border: f32,
+    pub text_color: String,
+    pub bg_color: String,
+    pub border_color: String,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            show: true,
+            text: String::new(),
+            position: Corner::TopLeft,
+            size: 8.0,
+            opacity: 68.3,
+            radius: 36.0,
+            border: 10.5,
+            text_color: "#ffff00".into(),
+            bg_color: "#000000".into(),
+            border_color: "#ff0000".into(),
+        }
+    }
+}
+
+impl Overlay {
+    /// Back to the template's look; text, corner and size stay.
+    pub fn reset_look(&mut self) {
+        let template = Overlay::default();
+        self.opacity = template.opacity;
+        self.radius = template.radius;
+        self.border = template.border;
+        self.text_color = template.text_color;
+        self.bg_color = template.bg_color;
+        self.border_color = template.border_color;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -72,6 +149,7 @@ pub struct Config {
     pub encoder: String,
     /// Wait for the display refresh. Off shows each frame at once.
     pub vsync: bool,
+    pub overlay: Overlay,
 }
 
 impl Default for Config {
@@ -93,6 +171,7 @@ impl Default for Config {
             signal_grace_s: 5.0,
             encoder: "auto".into(),
             vsync: false,
+            overlay: Overlay::default(),
         }
     }
 }
@@ -167,6 +246,30 @@ mod tests {
         assert!(text.contains("aspect = \"16:9\""), "{text}");
         assert!(text.contains("auto_record = \"signal\""), "{text}");
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn overlay_is_a_table_of_its_own_and_survives_a_round_trip() {
+        let mut config = Config::default();
+        config.overlay.text = "Тест 07".into();
+        config.overlay.position = Corner::BottomRight;
+        config.overlay.border = 4.5;
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("[overlay]"), "{text}");
+        assert!(text.contains("position = \"bottom-right\""), "{text}");
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+
+        // A file from before the overlay existed gets the template's look.
+        let old: Config = toml::from_str("split_minutes = 3\n").unwrap();
+        assert_eq!(old.overlay, Overlay::default());
+        // A partly written table keeps the other defaults.
+        let partial: Config = toml::from_str("[overlay]\ntext = \"A\"\n").unwrap();
+        assert_eq!(partial.overlay.border_color, "#ff0000");
+
+        let mut changed = config.overlay.clone();
+        changed.reset_look();
+        assert_eq!((changed.border, changed.text.as_str()), (10.5, "Тест 07"));
+        assert_eq!(changed.position, Corner::BottomRight);
     }
 
     #[test]

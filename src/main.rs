@@ -10,6 +10,7 @@ mod config;
 mod decode;
 mod engine;
 mod ffmpeg;
+mod overlay;
 mod signal;
 
 use eframe::egui;
@@ -72,6 +73,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            overlay::install_font(&cc.egui_ctx);
             // Ctrl+C, a logout or `kill` close the window the normal way, so
             // an open recording is completed like on any other exit.
             let signal_ctx = cc.egui_ctx.clone();

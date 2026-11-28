@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Receiver;
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, TextureOptions, Vec2, pos2, vec2};
 
-use crate::config::{Aspect, AutoRecord, Config, Quality};
+use crate::config::{Aspect, AutoRecord, Config, Corner, Overlay, Quality};
 use crate::engine::{Cmd, Engine, Status, StreamState};
+use crate::overlay;
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
@@ -28,6 +29,8 @@ pub struct App {
     latency_ms: f32,
     last_pointer_move: Instant,
     stream_dialog: Option<StreamDraft>,
+    /// The badge being edited; shown live on the picture until "Done".
+    overlay_dialog: Option<Overlay>,
     folder_pick: Option<Receiver<Option<PathBuf>>>,
 }
 
@@ -41,6 +44,7 @@ impl App {
             latency_ms: 0.0,
             last_pointer_move: Instant::now(),
             stream_dialog: None,
+            overlay_dialog: None,
             folder_pick: None,
         }
     }
@@ -66,7 +70,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, config: &Config) {
-        if ctx.egui_wants_keyboard_input() || self.stream_dialog.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.stream_dialog.is_some() || self.overlay_dialog.is_some() {
             return;
         }
         let pressed = |key| ctx.input(|i| i.key_pressed(key) && i.modifiers.is_none());
@@ -85,6 +89,20 @@ impl App {
         if pressed(Key::I) {
             let show = !config.show_stats;
             self.engine.configure(|c| c.show_stats = show);
+        }
+        if pressed(Key::O) {
+            self.toggle_overlay(config);
+        }
+    }
+
+    /// Shows or hides the badge. With no text yet there is nothing to show,
+    /// so the settings open instead.
+    fn toggle_overlay(&mut self, config: &Config) {
+        if config.overlay.text.trim().is_empty() {
+            self.overlay_dialog = Some(Overlay { show: true, ..config.overlay.clone() });
+        } else {
+            let show = !config.overlay.show;
+            self.engine.configure(|c| c.overlay.show = show);
         }
     }
 
@@ -222,6 +240,16 @@ impl App {
                 }
             }
         });
+        let shown = config.overlay.show && !config.overlay.text.trim().is_empty();
+        let label = if shown { "Hide overlay" } else { "Show overlay" };
+        if ui.add(egui::Button::new(label).shortcut_text("O")).clicked() {
+            self.toggle_overlay(config);
+            ui.close();
+        }
+        if ui.button("Overlay settings…").clicked() {
+            self.overlay_dialog = Some(config.overlay.clone());
+            ui.close();
+        }
         let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
         let label = if fullscreen { "Leave full screen" } else { "Full screen" };
         if ui.add(egui::Button::new(label).shortcut_text("F11")).clicked() {
@@ -324,8 +352,92 @@ impl App {
         }
     }
 
-    fn overlays(&self, painter: &egui::Painter, rect: Rect, status: &Status, config: &Config) {
+    /// The badge's settings. Every change shows on the picture at once and
+    /// is saved when the dialog closes.
+    fn overlay_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.overlay_dialog else { return };
+        let mut done = false;
+        egui::Window::new("Overlay")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.checkbox(&mut draft.show, "Show on screen");
+                ui.add_space(4.0);
+                egui::Grid::new("overlay-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label("Text");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.text)
+                            .hint_text("Callsign")
+                            .desired_width(260.0),
+                    );
+                    ui.end_row();
+                    ui.label("Corner");
+                    egui::ComboBox::from_id_salt("overlay-corner")
+                        .selected_text(draft.position.label())
+                        .show_ui(ui, |ui| {
+                            for corner in Corner::ALL {
+                                ui.selectable_value(&mut draft.position, corner, corner.label());
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Size");
+                    ui.add(egui::Slider::new(&mut draft.size, 3.0..=25.0).fixed_decimals(1).suffix(" %"));
+                    ui.end_row();
+                    ui.label("Background opacity");
+                    ui.add(egui::Slider::new(&mut draft.opacity, 0.0..=100.0).fixed_decimals(1).suffix(" %"));
+                    ui.end_row();
+                    ui.label("Corner rounding");
+                    ui.add(egui::Slider::new(&mut draft.radius, 0.0..=114.0).step_by(1.0).suffix(" px"));
+                    ui.end_row();
+                    ui.label("Border width");
+                    ui.add(egui::Slider::new(&mut draft.border, 0.0..=30.0).step_by(0.5).suffix(" px"));
+                    ui.end_row();
+                    ui.label("Colours");
+                    ui.horizontal(|ui| {
+                        color_button(ui, &mut draft.text_color, "Text");
+                        color_button(ui, &mut draft.bg_color, "Background");
+                        color_button(ui, &mut draft.border_color, "Border");
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.weak("Shown on screen only: recordings and the stream stay clean.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    done = ui.button("Done").clicked();
+                    if ui.button("Reset to defaults").clicked() {
+                        draft.reset_look();
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            done = true;
+        }
+        if done {
+            let overlay = draft.clone();
+            self.engine.configure(|c| c.overlay = overlay);
+            self.overlay_dialog = None;
+        }
+    }
+
+    /// The app's own tags. `badge` is the area of the user's badge, which
+    /// they step aside for.
+    fn overlays(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        badge: Option<Rect>,
+        status: &Status,
+        config: &Config,
+    ) {
         let margin = 12.0;
+        let gap = 6.0;
+        // Top edge for a tag that would otherwise sit in `area`.
+        let below_badge = |area: Rect| match badge {
+            Some(badge) if badge.expand(gap).intersects(area) => badge.max.y + gap,
+            _ => area.min.y,
+        };
         // Next free line of the left column, under the REC tag if it is shown.
         let mut left_top = rect.min.y + margin;
 
@@ -335,6 +447,7 @@ impl App {
             let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
             let size = galley.size() + vec2(38.0, 10.0);
             let tag = Rect::from_min_size(rect.min + vec2(margin, margin), size);
+            let tag = tag.translate(vec2(0.0, below_badge(tag) - tag.min.y));
             painter.rect_filled(tag, 5.0, Color32::from_black_alpha(160));
             // The dot blinks once a second.
             let lit = rec.since.elapsed().subsec_millis() < 600;
@@ -355,11 +468,20 @@ impl App {
             }
         };
         if let Some((text, color)) = stream_text {
-            let at = pos2(rect.max.x - margin, rect.min.y + margin);
+            let corner = pos2(rect.max.x - margin, rect.min.y + margin);
+            let space = Rect::from_min_max(corner - vec2(200.0, 0.0), corner + vec2(0.0, 32.0));
+            let at = pos2(corner.x, below_badge(space));
             tag(painter, Align2::RIGHT_TOP, at, &text, color, 18.0);
         }
 
         let mut bottom = rect.max.y - margin;
+        // Messages appear bottom centre; a wide badge there lifts them.
+        let message_space = Rect::from_center_size(pos2(rect.center().x, bottom - 30.0), vec2(420.0, 60.0));
+        if let Some(badge) = badge
+            && badge.intersects(message_space)
+        {
+            bottom = badge.min.y - gap;
+        }
         if let Some((when, text)) = &status.toast
             && when.elapsed() < TOAST_TIME
         {
@@ -412,6 +534,7 @@ impl App {
             let galley = painter.layout_no_wrap(lines.join("\n"), font, Color32::WHITE);
             let size = galley.size() + vec2(16.0, 10.0);
             let area = Align2::LEFT_TOP.anchor_size(at, size);
+            let area = area.translate(vec2(0.0, below_badge(area) - area.min.y));
             painter.rect_filled(area, 5.0, Color32::from_black_alpha(170));
             painter.galley(area.min + vec2(8.0, 5.0), galley, Color32::WHITE);
         }
@@ -436,6 +559,8 @@ impl eframe::App for App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
 
+        // Where the picture is; the whole window while there is none.
+        let mut picture = rect;
         match (&self.texture, self.have_picture) {
             (Some(texture), true) => {
                 let aspect = display_aspect(config.aspect, self.picture_size);
@@ -443,6 +568,7 @@ impl eframe::App for App {
                 let target = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
                 let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                 painter.image(texture.id(), target, uv, Color32::WHITE);
+                picture = target;
             }
             _ => {
                 let text = if !status.message.is_empty() {
@@ -468,7 +594,9 @@ impl eframe::App for App {
                 );
             }
         }
-        self.overlays(&painter, rect, &status, &config);
+        // The badge being edited is shown as it is typed.
+        let badge = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
+        self.overlays(&painter, rect, badge, &status, &config);
 
         if response.double_clicked() {
             Self::toggle_fullscreen(&ctx);
@@ -478,6 +606,7 @@ impl eframe::App for App {
         }
         response.context_menu(|ui| self.menu(ui, &status, &config));
         self.stream_dialog(&ctx);
+        self.overlay_dialog(&ctx);
 
         // Hide the pointer over a full-screen picture once it rests.
         let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down());
@@ -486,7 +615,8 @@ impl eframe::App for App {
         }
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let idle = self.last_pointer_move.elapsed() > CURSOR_HIDE_AFTER;
-        if fullscreen && idle && !ctx.any_popup_open() && self.stream_dialog.is_none() {
+        let dialog_open = self.stream_dialog.is_some() || self.overlay_dialog.is_some();
+        if fullscreen && idle && !ctx.any_popup_open() && !dialog_open {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
 
@@ -526,6 +656,15 @@ fn clock(elapsed: Duration) -> String {
     } else {
         format!("{:02}:{:02}", s / 60, s % 60)
     }
+}
+
+/// A colour button with its name, for a colour kept as `#rrggbb` text.
+fn color_button(ui: &mut egui::Ui, value: &mut String, name: &str) {
+    let mut rgb = overlay::parse_color(value).unwrap_or([255, 255, 255]);
+    if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+        *value = overlay::format_color(rgb);
+    }
+    ui.label(name);
 }
 
 /// Text on a dark rounded background; returns the area it took.

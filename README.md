@@ -13,7 +13,8 @@ menu.
 | Full screen | `F11`, `F` or double-click; `Esc` leaves |
 | Record / stop | `R` |
 | Split: close this file, start the next without losing a frame | `S` |
-| Statistics overlay (format, real frame rate, delay, signal measures) | `I` |
+| Statistics (format, real frame rate, delay, signal measures) | `I` |
+| Show / hide the callsign overlay | `O` |
 
 **Auto record** (menu):
 
@@ -32,6 +33,13 @@ Recordings go to `Videos/FPV` (changeable in the menu) as `FPV_<date>_<time>.mp4
 A recording is written as Matroska and turned into MP4 when it is closed, so a crash, a dead
 battery or a pulled cable never costs more than the last second: what is left is a playable
 `.mkv`.
+
+**Overlay**: a callsign badge in a corner of the picture, in the format of the usual OSD
+callsign badges (Fira Sans ExtraBold on a rounded, semi-transparent background with a border).
+*Overlay settings…* sets the text, the corner, the size, the background opacity, the corner
+rounding, the border width and the text, background and border colours; every change shows at
+once, and *Reset to defaults* brings back yellow text on black at 68.3 % with a red border.
+The badge is drawn by the window only: **recordings and the stream never contain it.**
 
 **Streaming** (RTMP/RTMPS): *Stream settings…* takes the server URL
 (for example `rtmps://a.rtmps.youtube.com/live2`) and the stream key once, then
@@ -60,6 +68,11 @@ The menu writes it; a few keys exist only here:
 | `encoder` | `"auto"` | `"x264"`, `"nvenc"`, `"qsv"` or `"amf"` forces one |
 | `vsync` | `false` | `true` waits for the display refresh (no tearing, up to one refresh more delay) |
 
+The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `position`,
+`size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`). `radius` and
+`border` are in pixels of the 228 px tall badge template, so values from a badge made
+elsewhere give the same look.
+
 ## Build
 
 ```bash
@@ -83,6 +96,11 @@ FPV_TEST_SOURCE=pattern FPV_TEST_SCRIPT=live:8,snow:8,black:6,gone:5 cargo run -
 
 shows a generated picture that turns into snow, a black screen and an unplugged device in
 turn. `FPV_TEST_SOURCE` may also name a raw `.mjpeg` file. See `src/capture/testsrc.rs`.
+
+## Font
+
+The overlay uses Fira Sans ExtraBold 4.301, built into the app. It is licensed under the SIL
+Open Font License 1.1: `assets/fonts/OFL.txt`.
 
 ## Limits
 
