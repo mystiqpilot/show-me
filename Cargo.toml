@@ -1,0 +1,28 @@
+[package]
+name = "fpv-recorder"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal low-latency UVC viewer and flight recorder for FPV pilots"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "clipboard"] }
+egui = { version = "0.37", default-features = false, features = ["bytemuck", "default_fonts"] }
+zune-jpeg = "0.5"
+yuv = "0.8"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+crossbeam-channel = "0.5"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+dirs = "7"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+open = "5"
+anyhow = "1"
+log = "0.4"
+bytemuck = "1"
+ctrlc = { version = "3", features = ["termination"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+v4l = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }

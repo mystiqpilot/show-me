@@ -1,0 +1,557 @@
+//! The window: the picture, a right-click menu and a few overlays. No panels.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Receiver;
+use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, TextureOptions, Vec2, pos2, vec2};
+
+use crate::config::{Aspect, AutoRecord, Config, Quality};
+use crate::engine::{Cmd, Engine, Status, StreamState};
+
+const TOAST_TIME: Duration = Duration::from_secs(4);
+const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
+const RED: Color32 = Color32::from_rgb(235, 60, 50);
+
+struct StreamDraft {
+    url: String,
+    key: String,
+    kbps: u32,
+}
+
+pub struct App {
+    engine: Engine,
+    texture: Option<egui::TextureHandle>,
+    picture_size: [usize; 2],
+    have_picture: bool,
+    /// Capture-to-draw delay, smoothed, in milliseconds.
+    latency_ms: f32,
+    last_pointer_move: Instant,
+    stream_dialog: Option<StreamDraft>,
+    folder_pick: Option<Receiver<Option<PathBuf>>>,
+}
+
+impl App {
+    pub fn new(engine: Engine) -> Self {
+        App {
+            engine,
+            texture: None,
+            picture_size: [0, 0],
+            have_picture: false,
+            latency_ms: 0.0,
+            last_pointer_move: Instant::now(),
+            stream_dialog: None,
+            folder_pick: None,
+        }
+    }
+
+    fn take_new_picture(&mut self, ctx: &egui::Context) {
+        let Some(frame) = self.engine.shared.picture.lock().unwrap().take() else { return };
+        let latency = frame.ts.elapsed().as_secs_f32() * 1000.0;
+        self.latency_ms =
+            if self.latency_ms == 0.0 { latency } else { self.latency_ms * 0.9 + latency * 0.1 };
+        let size = [frame.picture.width, frame.picture.height];
+        let image = egui::ColorImage::new(size, frame.picture.pixels);
+        match &mut self.texture {
+            Some(texture) => texture.set(image, TextureOptions::LINEAR),
+            None => self.texture = Some(ctx.load_texture("video", image, TextureOptions::LINEAR)),
+        }
+        self.picture_size = size;
+        self.have_picture = true;
+    }
+
+    fn toggle_fullscreen(ctx: &egui::Context) {
+        let now = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!now));
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, config: &Config) {
+        if ctx.egui_wants_keyboard_input() || self.stream_dialog.is_some() {
+            return;
+        }
+        let pressed = |key| ctx.input(|i| i.key_pressed(key) && i.modifiers.is_none());
+        if pressed(Key::F11) || pressed(Key::F) {
+            Self::toggle_fullscreen(ctx);
+        }
+        if pressed(Key::Escape) && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        if pressed(Key::R) {
+            self.engine.send(Cmd::ToggleRecord);
+        }
+        if pressed(Key::S) {
+            self.engine.send(Cmd::Split);
+        }
+        if pressed(Key::I) {
+            let show = !config.show_stats;
+            self.engine.configure(|c| c.show_stats = show);
+        }
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui, status: &Status, config: &Config) {
+        ui.set_min_width(230.0);
+        let recording = status.recording.is_some();
+        let can_record = status.ffmpeg_found && (status.device.is_some() || recording);
+
+        let label = if recording { "Stop recording" } else { "Record" };
+        if ui.add_enabled(can_record, egui::Button::new(label).shortcut_text("R")).clicked() {
+            self.engine.send(Cmd::ToggleRecord);
+            ui.close();
+        }
+        if ui.add_enabled(recording, egui::Button::new("Split now").shortcut_text("S")).clicked() {
+            self.engine.send(Cmd::Split);
+            ui.close();
+        }
+        if !status.ffmpeg_found {
+            ui.weak("ffmpeg not found: no recording");
+        }
+
+        ui.menu_button("Auto record", |ui| {
+            let choices = [
+                (AutoRecord::Off, "Off"),
+                (AutoRecord::Connect, "While the device is connected"),
+                (AutoRecord::Signal, "One file per flight (by signal)"),
+            ];
+            for (value, text) in choices {
+                if ui.radio(config.auto_record == value, text).clicked() {
+                    self.engine.configure(|c| c.auto_record = value);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Split every", |ui| {
+            for minutes in [0u32, 1, 2, 3, 5, 10, 15, 30] {
+                let text = if minutes == 0 { "Off".to_owned() } else { format!("{minutes} min") };
+                if ui.radio(config.split_minutes == minutes, text).clicked() {
+                    self.engine.configure(|c| c.split_minutes = minutes);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Quality", |ui| {
+            let choices =
+                [(Quality::H264, "Compact (H.264)"), (Quality::Original, "Original (MJPEG, large files)")];
+            for (value, text) in choices {
+                if ui.radio(config.quality == value, text).clicked() {
+                    self.engine.configure(|c| c.quality = value);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Sound", |ui| {
+            if ui.radio(config.audio.is_empty(), "None").clicked() {
+                self.engine.configure(|c| c.audio.clear());
+                ui.close();
+            }
+            for device in &status.audio_devices {
+                if ui.radio(config.audio == device.id, &device.label).clicked() {
+                    let id = device.id.clone();
+                    self.engine.configure(|c| c.audio = id);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Recordings folder…").clicked() {
+            self.pick_folder(ui.ctx(), config);
+            ui.close();
+        }
+        if ui.button("Open recordings folder").clicked() {
+            let dir = config.record_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = open::that_detached(&dir);
+            ui.close();
+        }
+
+        ui.separator();
+        let streaming = status.stream != StreamState::Off;
+        let label = if streaming { "Stop streaming" } else { "Start streaming" };
+        if ui.add_enabled(status.ffmpeg_found, egui::Button::new(label)).clicked() {
+            self.engine.send(Cmd::ToggleStream);
+            ui.close();
+        }
+        if ui.button("Stream settings…").clicked() {
+            self.stream_dialog = Some(StreamDraft {
+                url: config.stream_url.clone(),
+                key: config.stream_key.clone(),
+                kbps: config.stream_kbps,
+            });
+            ui.close();
+        }
+
+        ui.separator();
+        ui.menu_button("Device", |ui| {
+            if status.devices.is_empty() {
+                ui.weak("No video device found");
+            }
+            let current = status.device.as_ref().map(|d| d.name.as_str());
+            for device in &status.devices {
+                if ui.radio(current == Some(device.name.as_str()), &device.name).clicked() {
+                    let name = device.name.clone();
+                    self.engine.configure(|c| {
+                        if c.device != name {
+                            c.device = name;
+                            c.mode.clear();
+                        }
+                    });
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Format", |ui| {
+            if ui.radio(config.mode.is_empty(), "Auto").clicked() {
+                self.engine.configure(|c| c.mode.clear());
+                ui.close();
+            }
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for mode in &status.modes {
+                    let chosen = !config.mode.is_empty() && status.mode == Some(*mode);
+                    if ui.radio(chosen, mode.label()).clicked() {
+                        let key = mode.key();
+                        self.engine.configure(|c| c.mode = key);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.menu_button("Aspect", |ui| {
+            let choices = [(Aspect::Auto, "Auto"), (Aspect::FourThree, "4:3"), (Aspect::SixteenNine, "16:9")];
+            for (value, text) in choices {
+                if ui.radio(config.aspect == value, text).clicked() {
+                    self.engine.configure(|c| c.aspect = value);
+                    ui.close();
+                }
+            }
+        });
+        let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let label = if fullscreen { "Leave full screen" } else { "Full screen" };
+        if ui.add(egui::Button::new(label).shortcut_text("F11")).clicked() {
+            Self::toggle_fullscreen(ui.ctx());
+            ui.close();
+        }
+        let label = if config.show_stats { "Hide statistics" } else { "Show statistics" };
+        if ui.add(egui::Button::new(label).shortcut_text("I")).clicked() {
+            let show = !config.show_stats;
+            self.engine.configure(|c| c.show_stats = show);
+            ui.close();
+        }
+
+        ui.separator();
+        if ui.button("Quit").clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The folder dialog runs on its own thread so the picture keeps moving.
+    fn pick_folder(&mut self, ctx: &egui::Context, config: &Config) {
+        if self.folder_pick.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let start = config.record_dir();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("folder-dialog".into()).spawn(move || {
+            let _ = std::fs::create_dir_all(&start);
+            let picked =
+                rfd::FileDialog::new().set_title("Recordings folder").set_directory(&start).pick_folder();
+            let _ = tx.send(picked);
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.folder_pick = Some(rx);
+        }
+    }
+
+    fn poll_folder_pick(&mut self) {
+        let Some(rx) = &self.folder_pick else { return };
+        match rx.try_recv() {
+            Ok(picked) => {
+                if let Some(dir) = picked {
+                    let dir = dir.to_string_lossy().into_owned();
+                    self.engine.configure(|c| c.record_dir = dir);
+                }
+                self.folder_pick = None;
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => self.folder_pick = None,
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn stream_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.stream_dialog else { return };
+        let mut save = false;
+        let mut close = false;
+        egui::Window::new("Stream settings")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("stream-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label("Server");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.url)
+                            .hint_text("rtmps://a.rtmps.youtube.com/live2")
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                    ui.label("Stream key");
+                    ui.add(egui::TextEdit::singleline(&mut draft.key).password(true).desired_width(340.0));
+                    ui.end_row();
+                    ui.label("Bitrate");
+                    ui.add(
+                        egui::DragValue::new(&mut draft.kbps).range(500..=20_000).speed(50).suffix(" kbit/s"),
+                    );
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    save = ui.button("Save").clicked();
+                    close = ui.button("Cancel").clicked();
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if save {
+            let (url, key, kbps) = (draft.url.trim().to_owned(), draft.key.trim().to_owned(), draft.kbps);
+            self.engine.configure(|c| {
+                c.stream_url = url;
+                c.stream_key = key;
+                c.stream_kbps = kbps;
+            });
+        }
+        if save || close {
+            self.stream_dialog = None;
+        }
+    }
+
+    fn overlays(&self, painter: &egui::Painter, rect: Rect, status: &Status, config: &Config) {
+        let margin = 12.0;
+        // Next free line of the left column, under the REC tag if it is shown.
+        let mut left_top = rect.min.y + margin;
+
+        if let Some(rec) = &status.recording {
+            let text = format!("REC {}", clock(rec.since.elapsed()));
+            let font = FontId::proportional(18.0);
+            let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+            let size = galley.size() + vec2(38.0, 10.0);
+            let tag = Rect::from_min_size(rect.min + vec2(margin, margin), size);
+            painter.rect_filled(tag, 5.0, Color32::from_black_alpha(160));
+            // The dot blinks once a second.
+            let lit = rec.since.elapsed().subsec_millis() < 600;
+            let dot = if lit { RED } else { RED.gamma_multiply(0.35) };
+            painter.circle_filled(pos2(tag.min.x + 15.0, tag.center().y), 6.5, dot);
+            painter.galley(tag.min + vec2(28.0, 5.0), galley, Color32::WHITE);
+            left_top = tag.max.y + 6.0;
+        }
+
+        let stream_text = match &status.stream {
+            StreamState::Off => None,
+            StreamState::Retrying => Some(("RECONNECTING…".to_owned(), Color32::YELLOW)),
+            StreamState::On { since } if since.elapsed() < Duration::from_secs(3) => {
+                Some(("CONNECTING…".to_owned(), Color32::YELLOW))
+            }
+            StreamState::On { since } => {
+                Some((format!("LIVE {}", clock(since.elapsed())), Color32::from_rgb(120, 230, 120)))
+            }
+        };
+        if let Some((text, color)) = stream_text {
+            let at = pos2(rect.max.x - margin, rect.min.y + margin);
+            tag(painter, Align2::RIGHT_TOP, at, &text, color, 18.0);
+        }
+
+        let mut bottom = rect.max.y - margin;
+        if let Some((when, text)) = &status.toast
+            && when.elapsed() < TOAST_TIME
+        {
+            let at = pos2(rect.center().x, bottom);
+            let drawn = tag(painter, Align2::CENTER_BOTTOM, at, text, Color32::WHITE, 16.0);
+            bottom = drawn.min.y - 6.0;
+        }
+        let waiting = status.device.is_some()
+            && self.have_picture
+            && !status.signal_live
+            && config.auto_record == AutoRecord::Signal
+            && status.recording.is_none();
+        if waiting {
+            let at = pos2(rect.center().x, bottom);
+            tag(
+                painter,
+                Align2::CENTER_BOTTOM,
+                at,
+                "No signal: waiting for a picture",
+                Color32::LIGHT_GRAY,
+                15.0,
+            );
+        }
+
+        if config.show_stats {
+            let mut lines = Vec::new();
+            if let (Some(device), Some(mode)) = (&status.device, &status.mode) {
+                lines.push(device.name.clone());
+                lines.push(format!("{}   measured {:.1} fps", mode.label(), status.fps));
+                lines.push(format!(
+                    "capture to screen {:.0} ms   decode {:.1} ms",
+                    self.latency_ms, status.decode_ms
+                ));
+                let m = &status.metrics;
+                lines.push(format!(
+                    "signal {}   spread {:.1}  motion {:.2}  noise {:.1}  match {:.2}",
+                    if status.signal_live { "live" } else { "none" },
+                    m.spread,
+                    m.motion,
+                    m.noise,
+                    m.matching
+                ));
+            }
+            if let Some(rec) = &status.recording {
+                lines.push(format!("recording {}", rec.file));
+            }
+            lines.push(format!("encoder {}   dropped {}", status.encoder, status.dropped));
+            let at = pos2(rect.min.x + margin, left_top);
+            let font = FontId::monospace(13.0);
+            let galley = painter.layout_no_wrap(lines.join("\n"), font, Color32::WHITE);
+            let size = galley.size() + vec2(16.0, 10.0);
+            let area = Align2::LEFT_TOP.anchor_size(at, size);
+            painter.rect_filled(area, 5.0, Color32::from_black_alpha(170));
+            painter.galley(area.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let status = self.engine.shared.status.lock().unwrap().clone();
+        let config = self.engine.shared.config.lock().unwrap().clone();
+
+        self.take_new_picture(&ctx);
+        if status.device.is_none() {
+            self.have_picture = false;
+        }
+        self.poll_folder_pick();
+        self.shortcuts(&ctx, &config);
+
+        let rect = ui.max_rect();
+        let response = ui.interact(rect, egui::Id::unique("video"), Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+
+        match (&self.texture, self.have_picture) {
+            (Some(texture), true) => {
+                let aspect = display_aspect(config.aspect, self.picture_size);
+                let width = rect.width().min(rect.height() * aspect);
+                let target = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
+                let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                painter.image(texture.id(), target, uv, Color32::WHITE);
+            }
+            _ => {
+                let text = if !status.message.is_empty() {
+                    status.message.as_str()
+                } else if status.device.is_some() {
+                    "Starting the video…"
+                } else {
+                    "Looking for a video device…"
+                };
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(22.0),
+                    Color32::from_gray(200),
+                );
+                painter.text(
+                    rect.center() + vec2(0.0, 34.0),
+                    Align2::CENTER_CENTER,
+                    "Right-click for the menu",
+                    FontId::proportional(14.0),
+                    Color32::from_gray(120),
+                );
+            }
+        }
+        self.overlays(&painter, rect, &status, &config);
+
+        if response.double_clicked() {
+            Self::toggle_fullscreen(&ctx);
+        }
+        if response.secondary_clicked() {
+            self.engine.send(Cmd::Rescan);
+        }
+        response.context_menu(|ui| self.menu(ui, &status, &config));
+        self.stream_dialog(&ctx);
+
+        // Hide the pointer over a full-screen picture once it rests.
+        let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down());
+        if moved {
+            self.last_pointer_move = Instant::now();
+        }
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let idle = self.last_pointer_move.elapsed() > CURSOR_HIDE_AFTER;
+        if fullscreen && idle && !ctx.any_popup_open() && self.stream_dialog.is_none() {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
+
+        // Clocks and messages must move on even without new video frames.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn on_exit(&mut self) {
+        // Waits until open recordings are complete files.
+        self.engine.shutdown();
+    }
+}
+
+/// Width divided by height as the picture should be shown.
+fn display_aspect(aspect: Aspect, size: [usize; 2]) -> f32 {
+    match aspect {
+        Aspect::FourThree => 4.0 / 3.0,
+        Aspect::SixteenNine => 16.0 / 9.0,
+        Aspect::Auto => {
+            let [w, h] = size;
+            // Digitised analog video has non-square pixels: these are 4:3 pictures.
+            if w == 720 && (h == 576 || h == 480) {
+                4.0 / 3.0
+            } else if w > 0 && h > 0 {
+                w as f32 / h as f32
+            } else {
+                16.0 / 9.0
+            }
+        }
+    }
+}
+
+fn clock(elapsed: Duration) -> String {
+    let s = elapsed.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Text on a dark rounded background; returns the area it took.
+fn tag(painter: &egui::Painter, anchor: Align2, at: Pos2, text: &str, color: Color32, size: f32) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
+    let area = anchor.anchor_size(at, galley.size() + vec2(16.0, 8.0));
+    painter.rect_filled(area, 5.0, Color32::from_black_alpha(160));
+    painter.galley(area.min + vec2(8.0, 4.0), galley, color);
+    area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analog_capture_sizes_are_shown_as_four_by_three() {
+        assert_eq!(display_aspect(Aspect::Auto, [720, 576]), 4.0 / 3.0);
+        assert_eq!(display_aspect(Aspect::Auto, [720, 480]), 4.0 / 3.0);
+        assert_eq!(display_aspect(Aspect::Auto, [1280, 720]), 16.0 / 9.0);
+        assert_eq!(display_aspect(Aspect::SixteenNine, [640, 480]), 16.0 / 9.0);
+    }
+
+    #[test]
+    fn clock_switches_to_hours() {
+        assert_eq!(clock(Duration::from_secs(75)), "01:15");
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+    }
+}
