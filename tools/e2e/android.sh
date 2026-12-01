@@ -9,14 +9,14 @@
 # complete MP4 of about 10 s (8 s + the 3 s grace set here) and a second file
 # left as a playable MKV. Results land in target/e2e/android/.
 #
-# The emulator used so far (API 35, x86_64, software GPU):
-#   emulator -avd fpvrec35 -port 5596 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect
+# An emulator that works for this (API 35, x86_64, software GPU):
+#   emulator -avd <name> -port 5596 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 serial="${1:-emulator-5596}"
 adb="${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb -s $serial"
 apk="$root/android/app/build/outputs/apk/debug/app-debug.apk"
 out="$root/target/e2e/android"
-pkg=app.fpvrecorder
+pkg=tools.apachi.showme
 mkdir -p "$out"
 
 [ -f "$apk" ] || { echo "no APK: run android/build.sh first" >&2; exit 1; }
@@ -31,7 +31,7 @@ printf 'auto_record = "signal"\nsignal_grace_s = 3.0\nshow_stats = true\n\n[over
 
 $adb logcat -c
 $adb shell am start -n $pkg/.MainActivity \
-  --es FPV_TEST_SOURCE pattern --es FPV_TEST_SCRIPT "live:8,snow:8,live:600" --es FPV_LOG debug >/dev/null
+  --es SHOWME_TEST_SOURCE pattern --es SHOWME_TEST_SCRIPT "live:8,snow:8,live:600" --es SHOWME_LOG debug >/dev/null
 $adb shell 'sleep 6'
 $adb exec-out screencap -p > "$out/signal-live.png"     # first flight is being recorded
 $adb shell 'sleep 8'
@@ -41,7 +41,7 @@ $adb shell am force-stop $pkg                           # hard stop during the s
 $adb shell 'sleep 2'
 
 echo "--- app log"
-$adb logcat -d -s fpv:V System.err:W AndroidRuntime:E 2>&1 |
+$adb logcat -d -s showme:V System.err:W AndroidRuntime:E 2>&1 |
   grep -vE "ffmpeg: (frame|$)|beginning of" |
   sed 's|/data/app/[^ ]*/lib/[a-z0-9_-]*/||; s|-hide_banner.*FPV/|… |; s/^[0-9-]* //' | tail -12
 

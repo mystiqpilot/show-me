@@ -1,9 +1,6 @@
 /target
 /dist
 *.swp
-
-
-
 # Android: build output, local SDK path, sources and results of the native builds
 /android/.gradle/
 /android/build/

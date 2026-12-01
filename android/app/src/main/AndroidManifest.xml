@@ -24,7 +24,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale">
 
             <!-- The Rust library that holds the app. -->
-            <meta-data android:name="android.app.lib_name" android:value="fpv_recorder" />
+            <meta-data android:name="android.app.lib_name" android:value="show_me" />
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

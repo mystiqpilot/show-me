@@ -1,4 +1,4 @@
-# FPV Recorder
+# Show Me
 
 A bare window that shows a UVC video source (analog 5.8 GHz USB receiver, HDMI capture dongle
 on digital goggles, any webcam-class device) with as little delay as possible, and records it:
@@ -51,7 +51,7 @@ Recording and streaming are done by `ffmpeg`, which the app starts in the backgr
 picture itself does not need it.
 
 - Linux: install `ffmpeg` from the distribution.
-- Windows: put `ffmpeg.exe` next to `fpv-recorder.exe`.
+- Windows: put `ffmpeg.exe` next to `show-me.exe`.
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
 otherwise x264.
@@ -80,7 +80,7 @@ The APK is `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Settings file
 
-`~/.config/fpv-recorder/config.toml` on Linux, `%APPDATA%\fpv-recorder\config.toml` on Windows.
+`~/.config/show-me/config.toml` on Linux, `%APPDATA%\show-me\config.toml` on Windows.
 The menu writes it; a few keys exist only here:
 
 | Key | Default | Meaning |
@@ -113,11 +113,16 @@ cargo zigbuild --release --target x86_64-pc-windows-gnu
 ## Trying it without hardware
 
 ```bash
-FPV_TEST_SOURCE=pattern FPV_TEST_SCRIPT=live:8,snow:8,black:6,gone:5 cargo run --release
+SHOWME_TEST_SOURCE=pattern SHOWME_TEST_SCRIPT=live:8,snow:8,black:6,gone:5 cargo run --release
 ```
 
 shows a generated picture that turns into snow, a black screen and an unplugged device in
-turn. `FPV_TEST_SOURCE` may also name a raw `.mjpeg` file. See `src/capture/testsrc.rs`.
+turn. `SHOWME_TEST_SOURCE` may also name a raw `.mjpeg` file. See `src/capture/testsrc.rs`.
+
+## Licence
+
+Show Me is free software under the GNU General Public License, version 3 or (at your option)
+any later version: see `LICENSE`.
 
 ## Third-party parts
 

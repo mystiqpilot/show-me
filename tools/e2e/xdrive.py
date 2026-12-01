@@ -23,7 +23,7 @@ def find(win, title):
 def window(wait=20.0):
     end = time.time() + wait
     while time.time() < end:
-        w = find(root, "FPV Recorder")
+        w = find(root, "Show Me")
         if w:
             return w
         time.sleep(0.2)

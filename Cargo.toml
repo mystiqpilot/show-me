@@ -1,13 +1,15 @@
 [package]
-name = "fpv-recorder"
+name = "show-me"
 version = "0.1.0"
 edition = "2024"
 description = "Minimal low-latency UVC viewer and flight recorder for FPV pilots"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/mystiqpilot/show-me"
 
 # The app is a library so that Android can load it; the desktop binary in
 # src/main.rs only calls into it.
 [lib]
-name = "fpv_recorder"
+name = "show_me"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]

@@ -177,12 +177,12 @@ impl Default for Config {
 }
 
 impl Config {
-    /// `FPV_CONFIG` names another file, for tests and portable setups.
+    /// `SHOWME_CONFIG` names another file, for tests and portable setups.
     pub fn path() -> Option<PathBuf> {
-        if let Some(p) = std::env::var_os("FPV_CONFIG").filter(|p| !p.is_empty()) {
+        if let Some(p) = std::env::var_os("SHOWME_CONFIG").filter(|p| !p.is_empty()) {
             return Some(PathBuf::from(p));
         }
-        Some(dirs::config_dir()?.join("fpv-recorder").join("config.toml"))
+        Some(dirs::config_dir()?.join("show-me").join("config.toml"))
     }
 
     pub fn load() -> Config {
@@ -220,8 +220,8 @@ impl Config {
         if !self.record_dir.is_empty() {
             return PathBuf::from(&self.record_dir);
         }
-        // `FPV_RECORD_DIR` is how Android names its shared video folder.
-        if let Some(dir) = std::env::var_os("FPV_RECORD_DIR").filter(|d| !d.is_empty()) {
+        // `SHOWME_RECORD_DIR` is how Android names its shared video folder.
+        if let Some(dir) = std::env::var_os("SHOWME_RECORD_DIR").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir);
         }
         dirs::video_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("FPV")

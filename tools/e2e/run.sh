@@ -5,12 +5,12 @@
 #   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
-# FPV_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
+# SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
 run="${1:?run name}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/e2e/$run"
 src="$root/target/e2e-src"
-bin="$root/target/release/fpv-recorder"
+bin="$root/target/release/show-me"
 rm -rf "$out"; mkdir -p "$out/rec" "$out/xdg/config" "$out/xdg/data" "$out/xdg/cache" "$src"
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
@@ -59,12 +59,12 @@ text = "Тест 07"' ;;
   *) echo "unknown run"; exit 2 ;;
 esac
 printf '%s\nshow_stats = true\nrecord_dir = "%s"\nencoder = "%s"\n%s\n' \
-  "$cfg" "$out/rec" "${FPV_E2E_ENCODER:-x264}" "$extra" > "$out/config.toml"
+  "$cfg" "$out/rec" "${SHOWME_E2E_ENCODER:-x264}" "$extra" > "$out/config.toml"
 
 cat > "$out/session.sh" <<SESSION
 #!/bin/bash
 cd "$out"
-export FPV_CONFIG="$out/config.toml" FPV_TEST_SOURCE="$source" FPV_TEST_FPS=$fps FPV_TEST_SCRIPT="$script" FPV_LOG=debug
+export SHOWME_CONFIG="$out/config.toml" SHOWME_TEST_SOURCE="$source" SHOWME_TEST_FPS=$fps SHOWME_TEST_SCRIPT="$script" SHOWME_LOG=debug
 shot() { QT_QPA_PLATFORM=wayland spectacle -b -n -f -o "$out/\$1.png" >/dev/null 2>&1; }
 x() { python3 "$root/tools/e2e/xdrive.py" "\$@"; }
 start_x11() { env -u WAYLAND_DISPLAY "$bin" > app.log 2>&1 & app=\$!; x wait; }
@@ -121,7 +121,7 @@ true
 SESSION
 chmod +x "$out/session.sh"
 
-unit="fpv-e2e-$run-$$"
+unit="showme-e2e-$run-$$"
 systemd-run --user --scope -q --unit="$unit" -p MemoryMax=4G -p MemorySwapMax=0 \
   timeout "$limit" env XDG_CONFIG_HOME="$out/xdg/config" XDG_DATA_HOME="$out/xdg/data" \
   XDG_CACHE_HOME="$out/xdg/cache" PULSE_SERVER=none PIPEWIRE_REMOTE=none \

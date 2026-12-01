@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn file_names_do_not_collide() {
-        let dir = std::env::temp_dir().join(format!("fpv-rec-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("show-me-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(free_name(&dir, "FPV_a"), "FPV_a");
         std::fs::write(dir.join("FPV_a.mp4"), b"x").unwrap();

@@ -1,4 +1,4 @@
-package app.fpvrecorder;
+package tools.apachi.showme;
 
 import android.Manifest;
 import android.app.AlertDialog;
@@ -33,7 +33,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The Android shell of FPV Recorder. The app itself is the Rust library named in the manifest;
+ * The Android shell of Show Me. The app itself is the Rust library named in the manifest;
  * this class gives it what only Java can reach: the app's folders, USB devices and their
  * permission, a text dialog with the system keyboard, and the gallery.
  *
@@ -41,8 +41,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * keep names and signatures in step.
  */
 public class MainActivity extends NativeActivity {
-    private static final String TAG = "fpv";
-    private static final String ACTION_USB_PERMISSION = "app.fpvrecorder.USB_PERMISSION";
+    private static final String TAG = "showme";
+    private static final String ACTION_USB_PERMISSION = "tools.apachi.showme.USB_PERMISSION";
 
     private final Map<String, UsbDeviceConnection> connections = new HashMap<>();
     /** Devices whose permission dialog was already shown, so it is not shown again each second. */
@@ -91,17 +91,17 @@ public class MainActivity extends NativeActivity {
     // ---- Environment for the native side ---------------------------------------------------
 
     private void exportEnvironment() {
-        setenv("FPV_CONFIG", new File(getFilesDir(), "config.toml").getPath());
-        setenv("FPV_FFMPEG", new File(getApplicationInfo().nativeLibraryDir, "libffmpeg.so").getPath());
-        setenv("FPV_RECORD_DIR", recordDir().getPath());
+        setenv("SHOWME_CONFIG", new File(getFilesDir(), "config.toml").getPath());
+        setenv("SHOWME_FFMPEG", new File(getApplicationInfo().nativeLibraryDir, "libffmpeg.so").getPath());
+        setenv("SHOWME_RECORD_DIR", recordDir().getPath());
         setenv("TMPDIR", getCacheDir().getPath());
         setenv("HOME", getFilesDir().getPath());
-        // Test hooks: am start -n app.fpvrecorder/.MainActivity --es FPV_TEST_SOURCE pattern
+        // Test hooks: am start -n tools.apachi.showme/.MainActivity --es SHOWME_TEST_SOURCE pattern
         Bundle extras = getIntent().getExtras();
         if (extras != null) {
             for (String key : extras.keySet()) {
                 Object value = extras.get(key);
-                if (key.startsWith("FPV_") && value != null) {
+                if (key.startsWith("SHOWME_") && value != null) {
                     setenv(key, value.toString());
                 }
             }

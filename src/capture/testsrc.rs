@@ -1,10 +1,10 @@
 //! Built-in video source for trying the app and for automated tests without
 //! hardware. Enabled by the environment:
 //!
-//! - `FPV_TEST_SOURCE=pattern` — generated YUYV picture, or a path to a raw
+//! - `SHOWME_TEST_SOURCE=pattern` — generated YUYV picture, or a path to a raw
 //!   `.mjpeg` file (concatenated JPEG frames, as `ffmpeg -f mjpeg` writes).
-//! - `FPV_TEST_SIZE=640x480`, `FPV_TEST_FPS=30` — for the generated picture.
-//! - `FPV_TEST_SCRIPT=live:6,snow:5,black:4,freeze:4,gone:5` — what the source
+//! - `SHOWME_TEST_SIZE=640x480`, `SHOWME_TEST_FPS=30` — for the generated picture.
+//! - `SHOWME_TEST_SCRIPT=live:6,snow:5,black:4,freeze:4,gone:5` — what the source
 //!   shows over time, in seconds per phase, repeated for ever. `gone` unplugs
 //!   the device. An MJPEG file shows a frozen frame in `snow` and `black`.
 
@@ -37,20 +37,20 @@ fn setup() -> Option<&'static Setup> {
     static SETUP: OnceLock<Option<Setup>> = OnceLock::new();
     SETUP
         .get_or_init(|| {
-            let source = std::env::var("FPV_TEST_SOURCE").ok().filter(|s| !s.is_empty())?;
-            let (width, height) = std::env::var("FPV_TEST_SIZE")
+            let source = std::env::var("SHOWME_TEST_SOURCE").ok().filter(|s| !s.is_empty())?;
+            let (width, height) = std::env::var("SHOWME_TEST_SIZE")
                 .ok()
                 .and_then(|s| {
                     let (w, h) = s.split_once('x')?;
                     Some((w.parse().ok()?, h.parse().ok()?))
                 })
                 .unwrap_or((640, 480));
-            let fps = std::env::var("FPV_TEST_FPS")
+            let fps = std::env::var("SHOWME_TEST_FPS")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .filter(|f| *f > 0)
                 .unwrap_or(30);
-            let script = std::env::var("FPV_TEST_SCRIPT")
+            let script = std::env::var("SHOWME_TEST_SCRIPT")
                 .ok()
                 .map(|s| parse_script(&s))
                 .filter(|s| !s.is_empty())

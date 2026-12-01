@@ -483,10 +483,10 @@ fn command(program: &Path) -> Command {
     cmd
 }
 
-/// Looks for ffmpeg: `FPV_FFMPEG`, then beside the app, then on the PATH.
+/// Looks for ffmpeg: `SHOWME_FFMPEG`, then beside the app, then on the PATH.
 pub fn find() -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    if let Some(p) = std::env::var_os("FPV_FFMPEG").map(PathBuf::from)
+    if let Some(p) = std::env::var_os("SHOWME_FFMPEG").map(PathBuf::from)
         && p.is_file()
     {
         return Some(p);
@@ -540,7 +540,7 @@ pub fn probe_encoder(ffmpeg: &Path) -> Encoder {
     // The test writes a real Matroska file and looks at its size: an encoder
     // can start fine and still deliver nothing (seen with Android's software
     // encoder), and ffmpeg then exits without an error.
-    let file = std::env::temp_dir().join(format!("fpv-encoder-test-{}.mkv", std::process::id()));
+    let file = std::env::temp_dir().join(format!("show-me-encoder-test-{}.mkv", std::process::id()));
     let out = file.to_string_lossy().into_owned();
     let mut found = Encoder::X264;
     for &encoder in candidates {

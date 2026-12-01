@@ -903,35 +903,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
-name = "fpv-recorder"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "anyhow",
- "bytemuck",
- "cc",
- "chrono",
- "crossbeam-channel",
- "ctrlc",
- "dirs",
- "eframe",
- "egui",
- "jni 0.21.1",
- "libusb1-sys",
- "log",
- "ndk-context",
- "nokhwa",
- "open",
- "rfd",
- "serde",
- "toml",
- "v4l",
- "winit",
- "yuv",
- "zune-jpeg",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2612,6 +2583,35 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "show-me"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "anyhow",
+ "bytemuck",
+ "cc",
+ "chrono",
+ "crossbeam-channel",
+ "ctrlc",
+ "dirs",
+ "eframe",
+ "egui",
+ "jni 0.21.1",
+ "libusb1-sys",
+ "log",
+ "ndk-context",
+ "nokhwa",
+ "open",
+ "rfd",
+ "serde",
+ "toml",
+ "v4l",
+ "winit",
+ "yuv",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "simd-adler32"

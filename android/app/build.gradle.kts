@@ -1,19 +1,18 @@
-// The Android shell of FPV Recorder. The app itself is the Rust library
-// (libfpv_recorder.so) and the bundled ffmpeg (libffmpeg.so); both are put
+// The Android shell of Show Me. The app itself is the Rust library
+// (libshow_me.so) and the bundled ffmpeg (libffmpeg.so); both are put
 // into src/main/jniLibs by ../build.sh before Gradle runs.
 plugins {
     id("com.android.application")
 }
 
 android {
-    namespace = "app.fpvrecorder"
+    namespace = "tools.apachi.showme"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
-        // Working id: decide the real one before the first public build.
-        applicationId = "app.fpvrecorder"
+        applicationId = "tools.apachi.showme"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

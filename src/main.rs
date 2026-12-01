@@ -6,7 +6,7 @@
 
 #[cfg(not(target_os = "android"))]
 fn main() -> eframe::Result {
-    fpv_recorder::desktop_main()
+    show_me::desktop_main()
 }
 
 #[cfg(target_os = "android")]

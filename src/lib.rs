@@ -1,4 +1,4 @@
-//! FPV Recorder: a bare window that shows a UVC video source with as little
+//! Show Me: a bare window that shows a UVC video source with as little
 //! delay as possible and records it, one file per flight if wanted.
 //!
 //! Desktop (Linux, Windows) starts in `desktop_main`, Android in
@@ -20,7 +20,7 @@ use eframe::wgpu::PresentMode;
 use crate::config::Config;
 
 fn log_level() -> log::LevelFilter {
-    match std::env::var("FPV_LOG").as_deref() {
+    match std::env::var("SHOWME_LOG").as_deref() {
         Ok("debug") => log::LevelFilter::Debug,
         Ok("warn") => log::LevelFilter::Warn,
         Ok("off") => log::LevelFilter::Off,
@@ -53,12 +53,12 @@ fn create_app(cc: &eframe::CreationContext<'_>, config: Config) -> Box<dyn efram
 mod desktop {
     use super::*;
 
-    /// Messages go to the terminal. `FPV_LOG=debug` also shows ffmpeg's output.
+    /// Messages go to the terminal. `SHOWME_LOG=debug` also shows ffmpeg's output.
     struct Logger(log::LevelFilter);
 
     impl log::Log for Logger {
         fn enabled(&self, metadata: &log::Metadata) -> bool {
-            metadata.level() <= self.0 && metadata.target().starts_with("fpv_recorder")
+            metadata.level() <= self.0 && metadata.target().starts_with("show_me")
         }
 
         fn log(&self, record: &log::Record) {
@@ -80,15 +80,15 @@ mod desktop {
 
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_title("FPV Recorder")
-                .with_app_id("fpv-recorder")
+                .with_title("Show Me")
+                .with_app_id("show-me")
                 .with_inner_size([960.0, 540.0])
                 .with_min_inner_size([320.0, 180.0]),
             wgpu_options: graphics(&config),
             ..Default::default()
         };
         eframe::run_native(
-            "FPV Recorder",
+            "Show Me",
             options,
             Box::new(move |cc| {
                 // Ctrl+C, a logout or `kill` close the window the normal way,
@@ -118,8 +118,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log_level())
-            .with_tag("fpv")
-            .with_filter(android_logger::FilterBuilder::new().parse("fpv_recorder").build()),
+            .with_tag("showme")
+            .with_filter(android_logger::FilterBuilder::new().parse("show_me").build()),
     );
     log::info!("starting");
     platform::android::init(&app);
@@ -129,9 +129,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         wgpu_options: graphics(&config),
         ..Default::default()
     };
-    if let Err(e) =
-        eframe::run_native("FPV Recorder", options, Box::new(move |cc| Ok(create_app(cc, config))))
-    {
+    if let Err(e) = eframe::run_native("Show Me", options, Box::new(move |cc| Ok(create_app(cc, config)))) {
         log::error!("the app stopped: {e}");
     }
 }

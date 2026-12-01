@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "fpv-recorder"
+rootProject.name = "show-me"
 
 include(":app")
