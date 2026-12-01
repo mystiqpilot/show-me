@@ -97,11 +97,14 @@ public class MainActivity extends NativeActivity {
         setenv("TMPDIR", getCacheDir().getPath());
         setenv("HOME", getFilesDir().getPath());
         // Test hooks: am start -n tools.apachi.showme/.MainActivity --es SHOWME_TEST_SOURCE pattern
+        // Any app can start this activity, so launch parameters may only switch on the test
+        // picture and logging: never a folder, the settings file or the program to run.
         Bundle extras = getIntent().getExtras();
         if (extras != null) {
             for (String key : extras.keySet()) {
                 Object value = extras.get(key);
-                if (key.startsWith("SHOWME_") && value != null) {
+                boolean allowed = key.startsWith("SHOWME_TEST_") || key.equals("SHOWME_LOG");
+                if (allowed && value != null) {
                     setenv(key, value.toString());
                 }
             }

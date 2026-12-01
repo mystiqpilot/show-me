@@ -6,11 +6,12 @@
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
+# SHOWME_E2E_BIN=<program> tests another build than target/release/show-me.
 run="${1:?run name}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/e2e/$run"
 src="$root/target/e2e-src"
-bin="$root/target/release/show-me"
+bin="${SHOWME_E2E_BIN:-$root/target/release/show-me}"
 rm -rf "$out"; mkdir -p "$out/rec" "$out/xdg/config" "$out/xdg/data" "$out/xdg/cache" "$src"
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }

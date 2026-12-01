@@ -11,9 +11,11 @@
     <!-- RTMP/RTMPS streaming. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- No backups: the settings can hold a stream key. -->
     <application
         android:label="@string/app_name"
         android:hasCode="true"
+        android:allowBackup="false"
         android:theme="@style/Fullscreen">
 
         <activity
