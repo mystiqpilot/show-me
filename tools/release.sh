@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the release files into dist/:
 #
-#   show-me-<version>-linux-x86_64.tar.gz     program, README, licences
+#   show-me-<version>-linux-x86_64.tar.gz     program, menu entry and icon, README, licences
 #   show-me-<version>-windows-x86_64.zip      the same for Windows
 #   show-me-<version>-android.apk             arm64-v8a and x86_64
 #   SHA256SUMS.txt
@@ -105,8 +105,12 @@ cp assets/fonts/OFL.txt "$stage/OFL.txt"
 cp "$stage/THIRD-PARTY.md" "$dist/THIRD-PARTY.md"
 
 cp "$linux_bin" "$stage/show-me"
+# The desktop entry and its icon: Wayland desktops show a window's icon only
+# through an installed entry (README, "Linux menu entry").
+cp assets/linux/show-me.desktop "$stage/show-me.desktop"
+cp assets/icon/show-me-256.png "$stage/show-me.png"
 (cd "$dist/stage" && tar --owner=0 --group=0 --numeric-owner -czf "$dist/$name-linux-x86_64.tar.gz" "$name") || fail "tar"
-rm "$stage/show-me"
+rm "$stage/show-me" "$stage/show-me.desktop" "$stage/show-me.png"
 
 cp "$windows_bin" "$stage/show-me.exe"
 (cd "$dist/stage" && zip -q -r -X "$dist/$name-windows-x86_64.zip" "$name") || fail "zip"

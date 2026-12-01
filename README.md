@@ -1,5 +1,7 @@
 # Show Me
 
+<img src="assets/icon/show-me.svg" width="96" align="right" alt="Show Me icon">
+
 A bare window that shows a UVC video source (analog 5.8 GHz USB receiver, HDMI capture dongle
 on digital goggles, any webcam-class device) with as little delay as possible, and records it:
 one file per flight if you want. Windows, Linux and Android. No panels: everything is in the
@@ -55,6 +57,17 @@ picture itself does not need it.
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
 otherwise x264.
+
+## Linux menu entry
+
+The Linux package has `show-me.desktop` and `show-me.png` beside the program. To get Show Me
+into the application menu, and its icon onto the window under Wayland:
+
+```bash
+install -Dm755 show-me ~/.local/bin/show-me
+install -Dm644 show-me.png ~/.local/share/icons/hicolor/256x256/apps/show-me.png
+install -Dm644 show-me.desktop ~/.local/share/applications/show-me.desktop
+```
 
 ## Android
 

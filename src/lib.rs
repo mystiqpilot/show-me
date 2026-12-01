@@ -79,9 +79,16 @@ mod desktop {
         let config = Config::load();
 
         let options = eframe::NativeOptions {
+            // The icon set here is what X11 and Windows show for the window
+            // and in the task bar. Wayland takes it from the desktop entry
+            // named like the app id (assets/linux/show-me.desktop).
             viewport: egui::ViewportBuilder::default()
                 .with_title("Show Me")
                 .with_app_id("show-me")
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/show-me-256.png"))
+                        .expect("the built-in icon is a valid PNG"),
+                )
                 .with_inner_size([960.0, 540.0])
                 .with_min_inner_size([320.0, 180.0]),
             wgpu_options: graphics(&config),

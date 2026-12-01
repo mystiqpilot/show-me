@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing of assets/icon/show-me.svg without its background, in that
+     file's 512-unit coordinates, scaled into the middle of the 108 dp icon
+     canvas so that every launcher shape keeps it whole. Keep both in step. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.1538"
+        android:scaleY="0.1538"
+        android:translateX="13.85"
+        android:translateY="19.08">
+        <path
+            android:pathData="M124,132h264a40,40 0 0 1 40,40v168a40,40 0 0 1 -40,40h-264a40,40 0 0 1 -40,-40v-168a40,40 0 0 1 40,-40z"
+            android:strokeColor="#F2F4F7"
+            android:strokeWidth="36" />
+        <path
+            android:pathData="M214,204L318,256L214,308Z"
+            android:fillColor="#FFD60A"
+            android:strokeColor="#FFD60A"
+            android:strokeWidth="20"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M360,108a44,44 0 1 0 88,0a44,44 0 1 0 -88,0z"
+            android:fillColor="#EB3C32"
+            android:strokeColor="#15191E"
+            android:strokeWidth="16" />
+    </group>
+</vector>

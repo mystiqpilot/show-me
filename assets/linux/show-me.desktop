@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Show Me
+GenericName=FPV video viewer and recorder
+Comment=Shows a USB video source with low delay and records it per flight
+Exec=show-me
+Icon=show-me
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=FPV;UVC;camera;video;record;
+StartupWMClass=show-me
