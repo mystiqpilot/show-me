@@ -170,7 +170,8 @@ mod tests {
     fn text_is_laid_out_at_the_template_size_and_baseline() {
         let ctx = egui::Context::default();
         install_font(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // epaint panics when an unapplied texture update is dropped.
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
 
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap("HHHH".to_owned(), font(1.0), Color32::WHITE));
         let ink = ink(&galley).expect("painted text");
@@ -189,7 +190,8 @@ mod tests {
     fn cyrillic_callsigns_use_the_badge_font() {
         let ctx = egui::Context::default();
         install_font(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // epaint panics when an unapplied texture update is dropped.
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         // "І" (U+0406) is 293 units wide in Fira Sans ExtraBold; the fallback
         // fonts would give another width.
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap("І".to_owned(), font(1.0), Color32::WHITE));
