@@ -75,13 +75,56 @@ impl Encoder {
     }
 
     /// Constant bitrate, for live streams.
+    ///
+    /// Always Constrained Baseline without B-frames: services that play the
+    /// stream to viewers over WebRTC pass the H.264 through as it is, and
+    /// WebRTC players cannot show B-frames (the picture stutters or stays
+    /// black). Hardware encoders add B-frames by default (NVENC: two of every
+    /// three frames). Every RTMP service accepts this profile.
     fn bitrate_args(self, kbps: u32) -> Vec<String> {
         let mut args: Vec<String> = match self {
-            Encoder::X264 => vec!["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency"],
-            Encoder::Nvenc => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "cbr"],
-            Encoder::Qsv => vec!["-c:v", "h264_qsv", "-preset", "veryfast"],
-            Encoder::Amf => vec!["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cbr"],
-            Encoder::MediaCodec => vec!["-c:v", "h264_mediacodec"],
+            Encoder::X264 => {
+                vec![
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-tune",
+                    "zerolatency",
+                    "-profile:v",
+                    "baseline",
+                ]
+            }
+            Encoder::Nvenc => {
+                vec![
+                    "-c:v",
+                    "h264_nvenc",
+                    "-preset",
+                    "p4",
+                    "-rc",
+                    "cbr",
+                    "-profile:v",
+                    "baseline",
+                    "-bf",
+                    "0",
+                ]
+            }
+            Encoder::Qsv => {
+                vec!["-c:v", "h264_qsv", "-preset", "veryfast", "-profile:v", "baseline", "-bf", "0"]
+            }
+            Encoder::Amf => vec![
+                "-c:v",
+                "h264_amf",
+                "-quality",
+                "balanced",
+                "-rc",
+                "cbr",
+                "-profile:v",
+                "constrained_baseline",
+                "-bf",
+                "0",
+            ],
+            Encoder::MediaCodec => vec!["-c:v", "h264_mediacodec", "-profile:v", "baseline", "-bf", "0"],
         }
         .into_iter()
         .map(String::from)
@@ -483,23 +526,192 @@ fn command(program: &Path) -> Command {
     cmd
 }
 
-/// Looks for ffmpeg: `SHOWME_FFMPEG`, then beside the app, then on the PATH.
-pub fn find() -> Option<PathBuf> {
+/// What to tell the user when no ffmpeg was found.
+pub const MISSING: &str = if cfg!(windows) {
+    "ffmpeg not found: put ffmpeg.exe next to the app or install it (winget install ffmpeg)"
+} else {
+    "ffmpeg not found: install ffmpeg"
+};
+
+/// Looks for ffmpeg: `SHOWME_FFMPEG`, the `ffmpeg` key of the settings file
+/// (a file or a folder), beside the app (also an unpacked ffmpeg archive
+/// there), on the PATH, and on Windows also on the PATH as it is saved now
+/// and where winget, Scoop and Chocolatey put it.
+pub fn find(configured: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    if let Some(p) = std::env::var_os("SHOWME_FFMPEG").map(PathBuf::from)
-        && p.is_file()
-    {
-        return Some(p);
+    let mut places: Vec<PathBuf> = Vec::new();
+    let mut given = |p: PathBuf| places.push(if p.is_dir() { p.join(name) } else { p });
+    if let Some(p) = std::env::var_os("SHOWME_FFMPEG").filter(|p| !p.is_empty()) {
+        given(PathBuf::from(p));
+    }
+    if !configured.trim().is_empty() {
+        given(PathBuf::from(configured.trim()));
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        for candidate in [dir.join(name), dir.join("ffmpeg").join(name)] {
-            if candidate.is_file() {
-                return Some(candidate);
+        places.push(dir.join(name));
+        places.extend(unpacked(&dir, name));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        places.extend(std::env::split_paths(&path).map(|dir| dir.join(name)));
+    }
+    #[cfg(windows)]
+    places.extend(windows_places(name));
+    places.into_iter().find(|p| p.is_file())
+}
+
+/// `name` inside folders of `dir` whose name contains "ffmpeg", as an
+/// unpacked ffmpeg archive lays it out: `ffmpeg/ffmpeg.exe`,
+/// `ffmpeg-8.0-full_build/bin/ffmpeg.exe`, `ffmpeg/ffmpeg-8.0/bin/ffmpeg.exe`.
+/// Newer versions sort first.
+fn unpacked(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let subdirs = |dir: &Path, only_ffmpeg: bool| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !only_ffmpeg || e.file_name().to_string_lossy().to_lowercase().contains("ffmpeg"))
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        found.sort_by(|a, b| b.cmp(a));
+        found
+    };
+    let mut places = Vec::new();
+    for sub in subdirs(dir, true) {
+        places.push(sub.join(name));
+        places.push(sub.join("bin").join(name));
+        for inner in subdirs(&sub, false) {
+            places.push(inner.join(name));
+            places.push(inner.join("bin").join(name));
+        }
+    }
+    places
+}
+
+/// Replaces `%NAME%` with the environment variable's value, as Windows does
+/// for PATH entries saved in the registry. Unknown names stay as they are.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand_env(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => match std::env::var(&after[..end]) {
+                Ok(value) => {
+                    out.push_str(&value);
+                    rest = &after[end + 1..];
+                }
+                Err(_) => {
+                    out.push('%');
+                    rest = after;
+                }
+            },
+            _ => {
+                out.push('%');
+                rest = after;
             }
         }
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file())
+    out.push_str(rest);
+    out
+}
+
+/// Windows places beyond the app's own PATH.
+///
+/// The PATH a program gets is the one its parent had when it started. After
+/// `winget install ffmpeg` that is stale in the terminal it ran in and in
+/// whatever that terminal starts, so the PATH saved in the registry is read
+/// too, and the folders the installers use are looked at directly.
+#[cfg(windows)]
+fn windows_places(name: &str) -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let mut places = Vec::new();
+    let saved = [
+        registry_string(HKEY_CURRENT_USER, "Environment", "Path"),
+        registry_string(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            "Path",
+        ),
+    ];
+    for path in saved.into_iter().flatten() {
+        places.extend(std::env::split_paths(&expand_env(&path)).map(|dir| dir.join(name)));
+    }
+    let env_dir = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from);
+    // winget: a link per program in `Links`, the unpacked archive in `Packages`.
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        let winget = local.join("Microsoft").join("WinGet");
+        places.push(winget.join("Links").join(name));
+        places.extend(unpacked(&winget.join("Packages"), name));
+    }
+    if let Some(programs) = env_dir("ProgramFiles") {
+        places.push(programs.join("WinGet").join("Links").join(name));
+        places.extend(unpacked(&programs.join("WinGet").join("Packages"), name));
+        places.extend(unpacked(&programs, name));
+    }
+    if let Some(home) = env_dir("USERPROFILE") {
+        places.push(home.join("scoop").join("shims").join(name));
+    }
+    if let Some(data) = env_dir("ProgramData") {
+        places.push(data.join("chocolatey").join("bin").join(name));
+    }
+    if let Some(drive) = env_dir("SystemDrive") {
+        places.extend(unpacked(&drive.join("\\"), name));
+    }
+    places
+}
+
+/// A string value from the registry, without expanding `%NAME%`.
+#[cfg(windows)]
+fn registry_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: &str,
+    value: &str,
+) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
+
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(key), wide(value));
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let mut bytes = 0u32;
+    // SAFETY: the names are NUL-terminated UTF-16; the first call only asks
+    // for the size, the second writes at most `bytes` into `buf`.
+    unsafe {
+        let status = RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut bytes,
+        );
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let mut buf = vec![0u16; bytes as usize / 2 + 2];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        );
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
 }
 
 fn run_quiet(ffmpeg: &Path, args: &[&str], limit: Duration) -> Option<(bool, String)> {
@@ -527,9 +739,18 @@ fn run_quiet(ffmpeg: &Path, args: &[&str], limit: Duration) -> Option<(bool, Str
     Some((status.is_some_and(|s| s.success()), text))
 }
 
+/// The H.264 encoder found to work for each use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probed {
+    pub record: Encoder,
+    pub stream: Encoder,
+}
+
 /// Finds a hardware H.264 encoder that really works on this machine by
-/// encoding a few frames with it. Falls back to x264.
-pub fn probe_encoder(ffmpeg: &Path) -> Encoder {
+/// encoding a few frames with it, once with the recording settings and once
+/// with the streaming ones (not every chip can do Baseline). Falls back to
+/// x264.
+pub fn probe_encoders(ffmpeg: &Path) -> Probed {
     let candidates: &[Encoder] = if cfg!(target_os = "android") {
         &[Encoder::MediaCodec]
     } else if cfg!(windows) {
@@ -537,36 +758,42 @@ pub fn probe_encoder(ffmpeg: &Path) -> Encoder {
     } else {
         &[Encoder::Nvenc, Encoder::Qsv]
     };
+    let first_working = |settings: &dyn Fn(Encoder) -> Vec<String>| {
+        candidates.iter().copied().find(|&e| encoder_works(ffmpeg, e, &settings(e))).unwrap_or(Encoder::X264)
+    };
+    let record = first_working(&|e| e.quality_args().into_iter().map(String::from).collect());
+    let stream = if record == Encoder::X264 {
+        Encoder::X264 // no hardware encoder works at all
+    } else {
+        first_working(&|e| e.bitrate_args(2500))
+    };
+    Probed { record, stream }
+}
+
+fn encoder_works(ffmpeg: &Path, encoder: Encoder, settings: &[String]) -> bool {
     // The test writes a real Matroska file and looks at its size: an encoder
     // can start fine and still deliver nothing (seen with Android's software
     // encoder), and ffmpeg then exits without an error.
     let file = std::env::temp_dir().join(format!("show-me-encoder-test-{}.mkv", std::process::id()));
     let out = file.to_string_lossy().into_owned();
-    let mut found = Encoder::X264;
-    for &encoder in candidates {
-        let mut args = vec![
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=1280x720:rate=30",
-            "-frames:v",
-            "15",
-        ];
-        args.extend(encoder.quality_args());
-        args.extend(["-pix_fmt", encoder.pix_fmt(), "-g", "60", "-f", "matroska", &out]);
-        let ran = run_quiet(ffmpeg, &args, Duration::from_secs(10)).is_some_and(|(ok, _)| ok);
-        let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let _ = std::fs::remove_file(&file);
-        if ran && size > 8 * 1024 {
-            found = encoder;
-            break;
-        }
-    }
-    found
+    let mut args = vec![
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=30",
+        "-frames:v",
+        "15",
+    ];
+    args.extend(settings.iter().map(String::as_str));
+    args.extend(["-pix_fmt", encoder.pix_fmt(), "-g", "60", "-f", "matroska", &out]);
+    let ran = run_quiet(ffmpeg, &args, Duration::from_secs(10)).is_some_and(|(ok, _)| ok);
+    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&file);
+    ran && size > 8 * 1024
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -687,6 +914,72 @@ mod tests {
         assert!(args.contains("-b:v 4500k -maxrate 4500k -bufsize 9000k"), "{args}");
         assert!(args.contains("-c:a aac"), "{args}");
         assert!(args.ends_with("-f flv -flvflags no_duration_filesize rtmps://host/app/key"), "{args}");
+    }
+
+    #[test]
+    fn streams_are_baseline_without_b_frames_on_every_encoder() {
+        for encoder in [Encoder::X264, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf, Encoder::MediaCodec] {
+            let args = joined(&Spec {
+                video: video(PixFmt::Yuyv),
+                audio: None,
+                encoder,
+                output: Output::Stream { url: "rtmp://host/app/key".into(), kbps: 2500 },
+            });
+            assert!(
+                args.contains("-profile:v baseline") || args.contains("-profile:v constrained_baseline"),
+                "{args}"
+            );
+            if encoder != Encoder::X264 {
+                // x264's baseline has none anyway; the others decide themselves.
+                assert!(args.contains("-bf 0"), "{args}");
+            }
+            assert!(args.contains("-g 60"), "{args}");
+        }
+        // Recordings keep the better profiles.
+        let args = joined(&Spec {
+            video: video(PixFmt::Yuyv),
+            audio: None,
+            encoder: Encoder::Nvenc,
+            output: Output::Record { path: "a.mkv".into(), copy: false, to_mp4: true },
+        });
+        assert!(!args.contains("-profile:v"), "{args}");
+    }
+
+    #[test]
+    fn registry_paths_are_expanded() {
+        // SAFETY: a variable no other test reads.
+        unsafe { std::env::set_var("SHOWME_TEST_EXPAND", "C:\\Users\\Тест") };
+        assert_eq!(
+            expand_env("%SHOWME_TEST_EXPAND%\\AppData\\Local\\Microsoft\\WinGet\\Links;C:\\ffmpeg\\bin"),
+            "C:\\Users\\Тест\\AppData\\Local\\Microsoft\\WinGet\\Links;C:\\ffmpeg\\bin"
+        );
+        assert_eq!(expand_env("%SHOWME_NOT_SET_ANYWHERE%\\x"), "%SHOWME_NOT_SET_ANYWHERE%\\x");
+        assert_eq!(expand_env("100% sure %%"), "100% sure %%");
+    }
+
+    #[test]
+    fn ffmpeg_is_found_inside_an_unpacked_archive() {
+        let dir = std::env::temp_dir().join(format!("show-me-find-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // winget's layout: Packages/Gyan.FFmpeg_<source>/ffmpeg-<version>-full_build/bin/
+        let package = dir.join("Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe");
+        for version in ["ffmpeg-7.1-full_build", "ffmpeg-8.0-full_build"] {
+            std::fs::create_dir_all(package.join(version).join("bin")).unwrap();
+            std::fs::write(package.join(version).join("bin").join("ffmpeg.exe"), b"").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("SomethingElse").join("bin")).unwrap();
+        std::fs::write(dir.join("SomethingElse").join("bin").join("ffmpeg.exe"), b"").unwrap();
+
+        let found: Vec<PathBuf> = unpacked(&dir, "ffmpeg.exe").into_iter().filter(|p| p.is_file()).collect();
+        assert_eq!(
+            found,
+            vec![
+                package.join("ffmpeg-8.0-full_build").join("bin").join("ffmpeg.exe"),
+                package.join("ffmpeg-7.1-full_build").join("bin").join("ffmpeg.exe")
+            ]
+        );
+        assert!(unpacked(&dir.join("missing"), "ffmpeg.exe").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

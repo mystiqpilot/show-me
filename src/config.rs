@@ -147,6 +147,8 @@ pub struct Config {
     pub signal_grace_s: f32,
     /// `auto`, `x264`, `nvenc`, `qsv` or `amf`.
     pub encoder: String,
+    /// The ffmpeg program (or its folder); empty looks in the usual places.
+    pub ffmpeg: String,
     /// Wait for the display refresh. Off shows each frame at once.
     pub vsync: bool,
     pub overlay: Overlay,
@@ -170,6 +172,7 @@ impl Default for Config {
             show_stats: false,
             signal_grace_s: 5.0,
             encoder: "auto".into(),
+            ffmpeg: String::new(),
             vsync: false,
             overlay: Overlay::default(),
         }

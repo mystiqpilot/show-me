@@ -38,6 +38,8 @@ v4l = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }
+# Reading the saved PATH from the registry, to find an ffmpeg installed after start.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }

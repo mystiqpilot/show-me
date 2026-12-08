@@ -133,7 +133,7 @@ echo "kwin exit=$?"
 systemctl --user stop "$unit.scope" 2>/dev/null; systemctl --user reset-failed "$unit.scope" 2>/dev/null
 
 probe() {
-  ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,r_frame_rate,nb_read_frames:format=duration \
+  ffprobe -v error -count_frames -show_entries stream=codec_name,profile,has_b_frames,width,height,r_frame_rate,nb_read_frames:format=duration \
     -of csv=p=0 "$1" 2>&1 | tr '\n' ' '
   echo " $(basename "$1") $(stat -c %s "$1") bytes"
 }

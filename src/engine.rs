@@ -262,7 +262,8 @@ struct Worker {
     rx: Receiver<Cmd>,
     repaint: Repaint,
     ffmpeg: Option<PathBuf>,
-    probed_encoder: Arc<Mutex<Option<Encoder>>>,
+    probed_encoder: Arc<Mutex<Option<ffmpeg::Probed>>>,
+    next_ffmpeg_look: Instant,
     hardware_failed: bool,
     events_tx: Sender<SinkEvent>,
     events_rx: Receiver<SinkEvent>,
@@ -280,33 +281,15 @@ struct Worker {
 
 impl Worker {
     fn new(shared: Arc<Shared>, rx: Receiver<Cmd>, repaint: Repaint) -> Worker {
-        let ffmpeg = ffmpeg::find();
-        let probed_encoder = Arc::new(Mutex::new(None));
-        match &ffmpeg {
-            Some(path) => {
-                log::info!("using {}", path.display());
-                // Both questions take a moment; ask them beside the video.
-                let (path, probed, status) = (path.clone(), probed_encoder.clone(), shared.clone());
-                let _ = std::thread::Builder::new().name("ffmpeg-probe".into()).spawn(move || {
-                    let audio = ffmpeg::list_audio(&path);
-                    status.status.lock().unwrap().audio_devices = audio;
-                    let encoder = ffmpeg::probe_encoder(&path);
-                    log::info!("H.264 encoder: {}", encoder.label());
-                    *probed.lock().unwrap() = Some(encoder);
-                });
-            }
-            None => log::warn!("ffmpeg not found: recording and streaming are off"),
-        }
-        shared.status.lock().unwrap().ffmpeg_found = ffmpeg.is_some();
-
         let (events_tx, events_rx) = unbounded();
         let now = Instant::now();
-        Worker {
+        let mut worker = Worker {
             shared,
             rx,
             repaint,
-            ffmpeg,
-            probed_encoder,
+            ffmpeg: None,
+            probed_encoder: Arc::new(Mutex::new(None)),
+            next_ffmpeg_look: now,
             hardware_failed: false,
             events_tx,
             events_rx,
@@ -320,7 +303,40 @@ impl Worker {
             next_scan: now,
             signal_was_live: false,
             last_publish: now,
+        };
+        let config = worker.shared.config.lock().unwrap().clone();
+        worker.look_for_ffmpeg(&config);
+        if worker.ffmpeg.is_none() {
+            log::warn!("ffmpeg not found: recording and streaming are off until it is");
         }
+        worker
+    }
+
+    /// Looks for ffmpeg again every few seconds while there is none, so one
+    /// put next to the app or installed while it runs is taken up at once.
+    fn look_for_ffmpeg(&mut self, config: &Config) {
+        if self.ffmpeg.is_some() || Instant::now() < self.next_ffmpeg_look {
+            return;
+        }
+        self.next_ffmpeg_look = Instant::now() + Duration::from_secs(3);
+        let Some(path) = ffmpeg::find(&config.ffmpeg) else { return };
+        log::info!("using {}", path.display());
+        // Both questions take a moment; ask them beside the video.
+        let (probe_path, probed, shared) = (path.clone(), self.probed_encoder.clone(), self.shared.clone());
+        let _ = std::thread::Builder::new().name("ffmpeg-probe".into()).spawn(move || {
+            let audio = ffmpeg::list_audio(&probe_path);
+            shared.status.lock().unwrap().audio_devices = audio;
+            let found = ffmpeg::probe_encoders(&probe_path);
+            log::info!(
+                "H.264 encoder: {} for recording, {} for streaming",
+                found.record.label(),
+                found.stream.label()
+            );
+            *probed.lock().unwrap() = Some(found);
+        });
+        self.ffmpeg = Some(path);
+        self.status(|s| s.ffmpeg_found = true);
+        (self.repaint)();
     }
 
     fn run(mut self) {
@@ -328,6 +344,7 @@ impl Worker {
             let config = self.shared.config.lock().unwrap().clone();
             self.handle_commands(&config);
             self.handle_sink_events();
+            self.look_for_ffmpeg(&config);
             self.follow_selection(&config);
 
             if self.open.is_none() {
@@ -600,7 +617,7 @@ impl Worker {
             self.last_publish = Instant::now();
             let dropped = self.rec.as_ref().map(|r| r.sink.dropped()).unwrap_or(0)
                 + self.stream.as_ref().map(|s| s.dropped()).unwrap_or(0);
-            let encoder = self.encoder(config).label().to_owned();
+            let encoder = self.encoder(config, false).label().to_owned();
             self.status(|s| {
                 s.metrics = signal.metrics;
                 s.decode_ms = signal.decode_ms;
@@ -610,13 +627,12 @@ impl Worker {
         }
     }
 
-    fn encoder(&self, config: &Config) -> Encoder {
+    fn encoder(&self, config: &Config, streaming: bool) -> Encoder {
         if self.hardware_failed {
             return Encoder::X264;
         }
-        Encoder::from_config(&config.encoder)
-            .or(*self.probed_encoder.lock().unwrap())
-            .unwrap_or(Encoder::X264)
+        let probed = self.probed_encoder.lock().unwrap().map(|p| if streaming { p.stream } else { p.record });
+        Encoder::from_config(&config.encoder).or(probed).unwrap_or(Encoder::X264)
     }
 
     fn video_in(&self) -> Option<VideoIn> {
@@ -631,7 +647,7 @@ impl Worker {
 
     fn start_recording(&mut self, config: &Config, retried: bool) {
         let Some(ffmpeg) = self.ffmpeg.clone() else {
-            self.toast("ffmpeg not found: put it next to the app to record".into());
+            self.toast(ffmpeg::MISSING.into());
             return;
         };
         let Some(video) = self.video_in() else {
@@ -651,7 +667,7 @@ impl Worker {
         let spec = Spec {
             video,
             audio: Some(config.audio.clone()).filter(|a| !a.is_empty()),
-            encoder: self.encoder(config),
+            encoder: self.encoder(config, false),
             output: Output::Record { path: dir.join(format!("{stem}.mkv")), copy, to_mp4 },
         };
         match Sink::spawn(&ffmpeg, spec, self.events_tx.clone()) {
@@ -692,7 +708,7 @@ impl Worker {
             this.toast(text.to_owned());
         };
         let Some(ffmpeg) = self.ffmpeg.clone() else {
-            return give_up(self, "ffmpeg not found: put it next to the app to stream");
+            return give_up(self, ffmpeg::MISSING);
         };
         let url = config.stream_url.trim();
         if !(url.starts_with("rtmps://") || url.starts_with("rtmp://")) {
@@ -705,7 +721,7 @@ impl Worker {
         let spec = Spec {
             video,
             audio: Some(config.audio.clone()).filter(|a| !a.is_empty()),
-            encoder: self.encoder(config),
+            encoder: self.encoder(config, true),
             output: Output::Stream { url, kbps: config.stream_kbps.clamp(300, 50_000) },
         };
         match Sink::spawn(&ffmpeg, spec, self.events_tx.clone()) {

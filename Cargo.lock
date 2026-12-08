@@ -2608,6 +2608,7 @@ dependencies = [
  "serde",
  "toml",
  "v4l",
+ "windows-sys 0.61.2",
  "winit",
  "yuv",
  "zune-jpeg",

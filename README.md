@@ -46,6 +46,9 @@ The badge is drawn by the window only: **recordings and the stream never contain
 **Streaming** (RTMP/RTMPS): *Stream settings…* takes the server URL
 (for example `rtmps://a.rtmps.youtube.com/live2`) and the stream key once, then
 *Start streaming* / *Stop streaming*. A lost connection is retried every 5 seconds.
+The stream is H.264 Constrained Baseline without B-frames, so services that play it to
+viewers over WebRTC can pass it through unchanged; if such a service asks which codec the
+incoming stream has, choose H.264. 2500 kbit/s is plenty for 720p.
 
 ## ffmpeg
 
@@ -53,7 +56,10 @@ Recording and streaming are done by `ffmpeg`, which the app starts in the backgr
 picture itself does not need it.
 
 - Linux: install `ffmpeg` from the distribution.
-- Windows: put `ffmpeg.exe` next to `show-me.exe`.
+- Windows: put `ffmpeg.exe` next to `show-me.exe` (an unpacked ffmpeg archive in a folder
+  there works too), or install it with `winget install ffmpeg`, Scoop or Chocolatey. The app
+  also finds an ffmpeg installed while it is running, without a restart.
+- Anywhere else: `ffmpeg = 'D:\tools\ffmpeg.exe'` in the settings file (single quotes keep the backslashes).
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
 otherwise x264.
@@ -101,6 +107,7 @@ The menu writes it; a few keys exist only here:
 | `signal_grace_s` | `5.0` | seconds without a picture before a by-signal recording is closed |
 | `container` | `"mp4"` | `"mkv"` keeps H.264 recordings as Matroska |
 | `encoder` | `"auto"` | `"x264"`, `"nvenc"`, `"qsv"` or `"amf"` forces one |
+| `ffmpeg` | `""` | the ffmpeg program or its folder, when it is not in a usual place |
 | `vsync` | `false` | `true` waits for the display refresh (no tearing, up to one refresh more delay) |
 
 The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `position`,
