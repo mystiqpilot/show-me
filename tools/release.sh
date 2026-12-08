@@ -11,19 +11,37 @@
 # Needs what the normal builds need (see README), plus zig and cargo-zigbuild
 # on the PATH for Linux and Windows, and android/ffmpeg/build.sh run before.
 #
-# The builder's own folders are kept out of the binaries: Rust and C paths are
-# rewritten to neutral ones, and the script stops if a release file still
-# contains the home folder's path. The bundled ffmpeg prints its configure
-# line, so build it from a path without personal names (android/ffmpeg/build.sh
-# through such a path, with NDK= pointing at the NDK the same way).
-root="$(cd "$(dirname "$0")/.." && pwd)"
+# The builder's name never reaches the release files. Run the script from a
+# checkout whose path has no user name in it (another mount or a copy outside
+# the home folder; it refuses otherwise). The crates, zig's cache and the
+# Android SDK are then reached through folders inside the build folder too, so
+# every path a compiler sees is neutral; Rust and C paths are still rewritten,
+# and the script stops if any release file contains the user name or the home
+# folder. The bundled ffmpeg programs print their configure line: build them
+# through the same kind of path (android/ffmpeg/build.sh with NDK= pointing at
+# the NDK through it, tools/ffmpeg-windows.sh).
+fail() { echo "release: $*" >&2; exit 1; }
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root" || exit 1
+user="$(id -un)"
+case "$root" in
+  "$HOME"*|*"$user"*) fail "$root names the user: run this from a checkout outside the home folder" ;;
+esac
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 name="show-me-$version"
 dist="$root/dist"
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.2.12479018}"
-cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+neutral="$root/target/release-env"
+mkdir -p "$neutral/cache" || fail "no build folder"
+sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
+ndk="${ANDROID_NDK_HOME:-$sdk/ndk/27.2.12479018}"
+ln -sfn "$sdk" "$neutral/android-sdk"
+ln -sfn "$ndk" "$neutral/android-ndk"
+export ANDROID_HOME="$neutral/android-sdk" ANDROID_NDK_HOME="$neutral/android-ndk"
+# Crates fetched again into the build folder, so their paths are neutral.
+export CARGO_HOME="$neutral/cargo"
+cargo_home="$CARGO_HOME"
+# zig's and cargo-zigbuild's caches (zig compiles the C runtime pieces there).
+export XDG_CACHE_HOME="$neutral/cache" ZIG_GLOBAL_CACHE_DIR="$neutral/cache/zig" ZIG_LOCAL_CACHE_DIR="$neutral/cache/zig-local"
 # The Windows icon and version resource need a resource compiler; the NDK's
 # llvm-windres does it when no MinGW one is installed.
 ndk_windres="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-windres"
@@ -31,11 +49,9 @@ ndk_windres="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-wi
 
 # A build folder of its own: these flags differ from a normal build's and
 # would otherwise make both rebuild everything each time.
-export CARGO_TARGET_DIR="$root/target/dist-build"
+export CARGO_TARGET_DIR="$neutral/build"
 export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$root=/show-me --remap-path-prefix=$HOME=/builder"
 export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$root=/show-me -ffile-prefix-map=$HOME=/builder"
-
-fail() { echo "release: $*" >&2; exit 1; }
 
 echo "== Linux x86_64 (glibc 2.31 and newer)"
 cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 || fail "Linux build"
@@ -140,8 +156,10 @@ mkdir -p "$check"
 tar -xzf "$dist/$name-linux-x86_64.tar.gz" -C "$check"
 unzip -q -o "$dist/$name-windows-x86_64.zip" -d "$check/win"
 unzip -q -o "$dist/$name-android.apk" -d "$check/apk"
-user="$(basename "$HOME")"
-if grep -r -a -l -i -e "$HOME" -e "/home/$user" -e "$user/" "$check" > "$dist/.leaks" 2>/dev/null && [ -s "$dist/.leaks" ]; then
+# The archives' own lists too (owner names, paths).
+tar -tvzf "$dist/$name-linux-x86_64.tar.gz" > "$check/tar-list.txt"
+unzip -Z "$dist/$name-windows-x86_64.zip" > "$check/zip-list.txt"
+if grep -r -a -l -i -e "$HOME" -e "$user" "$check" > "$dist/.leaks" 2>/dev/null && [ -s "$dist/.leaks" ]; then
   echo "builder paths found in:" >&2
   sed "s|$check/||" "$dist/.leaks" >&2
   rm -rf "$check"
