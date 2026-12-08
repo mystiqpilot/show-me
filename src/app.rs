@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Receiver;
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, TextureOptions, Vec2, pos2, vec2};
 
-use crate::config::{Aspect, AutoRecord, Config, Corner, Overlay, Quality};
-use crate::engine::{Cmd, Engine, Status, StreamState};
+use crate::config::{Aspect, AutoRecord, Clock, Config, Corner, Overlay, Quality};
+use crate::effect::Effect;
+use crate::engine::{Cmd, Engine, Status, StreamState, VideoFrame};
+use crate::look::{Look, Palette};
 use crate::overlay;
 use crate::platform::{self, PromptState};
 
@@ -40,12 +42,23 @@ pub struct App {
     texture: Option<egui::TextureHandle>,
     picture_size: [usize; 2],
     have_picture: bool,
+    /// The custom shader on the window's GPU, and the shader generation it
+    /// could not be built for (not tried again).
+    effect: Option<Effect>,
+    effect_failed: Option<u64>,
+    /// The effect's output as egui knows it, with the shader generation and
+    /// texture version it was registered for.
+    effect_texture: Option<(egui::TextureId, (u64, u64))>,
+    showing_effect: bool,
     /// Capture-to-draw delay, smoothed, in milliseconds.
     latency_ms: f32,
     last_pointer_move: Instant,
     stream_dialog: Option<StreamDraft>,
     /// The badge being edited; shown live on the picture until "Done".
     overlay_dialog: Option<Overlay>,
+    /// Brightness and contrast are being set; changes show at once and are
+    /// saved on "Done".
+    picture_dialog: bool,
     /// A native text dialog that is open on a phone.
     pending_prompt: Option<(PromptTarget, platform::Prompt)>,
     #[cfg(not(target_os = "android"))]
@@ -59,23 +72,36 @@ impl App {
             texture: None,
             picture_size: [0, 0],
             have_picture: false,
+            effect: None,
+            effect_failed: None,
+            effect_texture: None,
+            showing_effect: false,
             latency_ms: 0.0,
             last_pointer_move: Instant::now(),
             stream_dialog: None,
             overlay_dialog: None,
+            picture_dialog: false,
             pending_prompt: None,
             #[cfg(not(target_os = "android"))]
             folder_pick: None,
         }
     }
 
-    fn take_new_picture(&mut self, ctx: &egui::Context) {
+    fn take_new_picture(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
         let Some(frame) = self.engine.shared.picture.lock().unwrap().take() else { return };
         let latency = frame.ts.elapsed().as_secs_f32() * 1000.0;
         self.latency_ms =
             if self.latency_ms == 0.0 { latency } else { self.latency_ms * 0.9 + latency * 0.1 };
         let size = [frame.picture.width, frame.picture.height];
-        let image = egui::ColorImage::new(size, frame.picture.pixels);
+        self.showing_effect = self.run_effect(window, &frame);
+        if self.showing_effect {
+            self.picture_size = size;
+            self.have_picture = true;
+            return;
+        }
+        // The stream's feed may still hold the picture: then it is copied.
+        let pixels = std::sync::Arc::try_unwrap(frame.picture).map_or_else(|p| p.pixels.clone(), |p| p.pixels);
+        let image = egui::ColorImage::new(size, pixels);
         match &mut self.texture {
             Some(texture) => texture.set(image, TextureOptions::LINEAR),
             None => self.texture = Some(ctx.load_texture("video", image, TextureOptions::LINEAR)),
@@ -84,13 +110,87 @@ impl App {
         self.have_picture = true;
     }
 
+    /// Runs the custom shader over the picture on the window's GPU. False
+    /// when there is none or it cannot run here: the picture is then shown
+    /// as it is.
+    fn run_effect(&mut self, window: &eframe::Frame, frame: &VideoFrame) -> bool {
+        let shader = self.engine.shared.shader.lock().unwrap().clone();
+        let (Some(shader), Some(gpu)) = (shader, window.wgpu_render_state()) else {
+            self.effect = None;
+            return false;
+        };
+        if self.effect.as_ref().is_none_or(|e| e.generation() != shader.generation) {
+            self.effect = None;
+            if self.effect_failed == Some(shader.generation) {
+                return false;
+            }
+            match Effect::new(&gpu.device, &shader) {
+                Ok(effect) => self.effect = Some(effect),
+                Err(e) => {
+                    log::warn!("shader: {e}");
+                    self.effect_failed = Some(shader.generation);
+                    self.engine.shared.status.lock().unwrap().toast = Some((Instant::now(), e));
+                    return false;
+                }
+            }
+        }
+        let Some(effect) = self.effect.as_mut() else { return false };
+        let mouse = *self.engine.shared.mouse.lock().unwrap();
+        let output = effect.run(&gpu.device, &gpu.queue, &frame.picture, frame.ts, mouse).clone();
+        let key = (shader.generation, effect.version);
+        if self.effect_texture.is_none_or(|(_, k)| k != key) {
+            let view = output.create_view(&Default::default());
+            let mut renderer = gpu.renderer.write();
+            let id = match self.effect_texture {
+                Some((id, _)) => {
+                    renderer.update_egui_texture_from_wgpu_texture(&gpu.device, &view, wgpu::FilterMode::Linear, id);
+                    id
+                }
+                None => renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear),
+            };
+            self.effect_texture = Some((id, key));
+        }
+        true
+    }
+
+    /// The pointer over the picture, for a shader's `iMouse`: where the left
+    /// button went down and where it is while held, in picture pixels.
+    fn track_mouse(&self, ctx: &egui::Context, picture: Rect) {
+        if !self.showing_effect || self.dialog_open() || ctx.any_popup_open() {
+            return;
+        }
+        let (pos, down, pressed) =
+            ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed()));
+        let [w, h] = self.picture_size.map(|v| v as f32);
+        let to_pixels = |p: Pos2| {
+            let r = (p - picture.min) / picture.size();
+            (r.x.clamp(0.0, 1.0) * w, r.y.clamp(0.0, 1.0) * h)
+        };
+        let mut mouse = self.engine.shared.mouse.lock().unwrap();
+        let Some(pos) = pos else {
+            mouse.down = false;
+            return;
+        };
+        if pressed && picture.contains(pos) {
+            (mouse.click_x, mouse.click_y) = to_pixels(pos);
+            mouse.down = true;
+        }
+        if mouse.down {
+            if down {
+                (mouse.x, mouse.y) = to_pixels(pos);
+            } else {
+                mouse.down = false;
+            }
+        }
+    }
+
     fn toggle_fullscreen(ctx: &egui::Context) {
         let now = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!now));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, config: &Config) {
-        if ctx.egui_wants_keyboard_input() || self.stream_dialog.is_some() || self.overlay_dialog.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.dialog_open() {
             return;
         }
         let pressed = |key| ctx.input(|i| i.key_pressed(key) && i.modifiers.is_none());
@@ -113,12 +213,20 @@ impl App {
         if pressed(Key::O) {
             self.toggle_overlay(config);
         }
+        if pressed(Key::T) {
+            let palette = config.look.palette.next();
+            self.engine.configure(|c| c.look.palette = palette);
+        }
     }
 
-    /// Shows or hides the badge. With no text yet there is nothing to show,
-    /// so the settings open instead.
+    fn dialog_open(&self) -> bool {
+        self.stream_dialog.is_some() || self.overlay_dialog.is_some() || self.picture_dialog
+    }
+
+    /// Shows or hides the OSD on screen. With nothing to show yet the
+    /// settings open instead.
     fn toggle_overlay(&mut self, config: &Config) {
-        if config.overlay.text.trim().is_empty() {
+        if config.overlay.text.trim().is_empty() && config.overlay.clock == Clock::Off {
             self.overlay_dialog = Some(Overlay { show: true, ..config.overlay.clone() });
         } else {
             let show = !config.overlay.show;
@@ -274,7 +382,51 @@ impl App {
                 }
             }
         });
-        let shown = config.overlay.show && !config.overlay.text.trim().is_empty();
+        ui.menu_button("Picture", |ui| {
+            if ui.button("Brightness and contrast…").clicked() {
+                self.picture_dialog = true;
+                ui.close();
+            }
+            ui.menu_button("Thermal palette", |ui| {
+                for palette in Palette::ALL {
+                    let label = if palette == Palette::Off { "Off" } else { palette.label() };
+                    let button = egui::Button::selectable(config.look.palette == palette, label);
+                    let button = if platform::TOUCH { button } else { button.shortcut_text("T") };
+                    if ui.add(button).clicked() {
+                        self.engine.configure(|c| c.look.palette = palette);
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Shader", |ui| {
+                if ui.radio(config.shader.is_empty(), "None").clicked() {
+                    self.engine.configure(|c| c.shader.clear());
+                    ui.close();
+                }
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for name in &status.shaders {
+                        if ui.radio(config.shader == *name, name).clicked() {
+                            let name = name.clone();
+                            self.engine.configure(|c| c.shader = name);
+                            ui.close();
+                        }
+                    }
+                });
+                #[cfg(not(target_os = "android"))]
+                {
+                    ui.separator();
+                    if ui.button("Open shaders folder").clicked() {
+                        if let Some(dir) = crate::shader::dir() {
+                            let _ = std::fs::create_dir_all(&dir);
+                            let _ = open::that_detached(&dir);
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let has_osd = !config.overlay.text.trim().is_empty() || config.overlay.clock != Clock::Off;
+        let shown = config.overlay.show && has_osd;
         let label = if shown { "Hide overlay" } else { "Show overlay" };
         if ui.add(menu_item(label, "O")).clicked() {
             self.toggle_overlay(config);
@@ -448,6 +600,7 @@ impl App {
                 // the buttons under them always stay in reach.
                 egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                     ui.checkbox(&mut draft.show, "Show on screen");
+                    ui.checkbox(&mut draft.in_stream, "Show in the stream");
                     ui.add_space(4.0);
                     egui::Grid::new("overlay-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                         ui.label("Text");
@@ -463,6 +616,26 @@ impl App {
                                     ui.selectable_value(&mut draft.position, corner, corner.label());
                                 }
                             });
+                        ui.end_row();
+                        ui.label("Clock");
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("overlay-clock")
+                                .selected_text(draft.clock.label())
+                                .show_ui(ui, |ui| {
+                                    for clock in Clock::ALL {
+                                        ui.selectable_value(&mut draft.clock, clock, clock.label());
+                                    }
+                                });
+                            ui.add_enabled_ui(draft.clock != Clock::Off, |ui| {
+                                egui::ComboBox::from_id_salt("overlay-clock-corner")
+                                    .selected_text(draft.clock_position.label())
+                                    .show_ui(ui, |ui| {
+                                        for corner in Corner::ALL {
+                                            ui.selectable_value(&mut draft.clock_position, corner, corner.label());
+                                        }
+                                    });
+                            });
+                        });
                         ui.end_row();
                         ui.label("Size");
                         ui.add(egui::Slider::new(&mut draft.size, 3.0..=25.0).fixed_decimals(1).suffix(" %"));
@@ -486,8 +659,14 @@ impl App {
                         });
                         ui.end_row();
                     });
+                    ui.add_space(6.0);
+                    ui.label("Recordings");
+                    ui.checkbox(&mut draft.subtitles, "Subtitle file next to each recording")
+                        .on_hover_text("Video players show it over the video and can switch it off.");
+                    ui.checkbox(&mut draft.in_recordings, "Burn into recordings")
+                        .on_hover_text("Recordings are then always re-encoded, also with Original quality.");
                     ui.add_space(4.0);
-                    ui.weak("Shown on screen only: recordings and the stream stay clean.");
+                    ui.weak("The stream carries the OSD as the window shows it, brightness, contrast and palette too. Recordings keep the camera's picture.");
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -512,22 +691,67 @@ impl App {
         }
     }
 
+    /// Brightness and contrast. The picture follows the sliders at once;
+    /// the settings file is written when the dialog closes.
+    fn picture_dialog(&mut self, ctx: &egui::Context, config: &Config) {
+        if !self.picture_dialog {
+            return;
+        }
+        let mut look = config.look;
+        let mut done = false;
+        let (anchor, offset, _) = dialog_place(ctx);
+        egui::Window::new("Picture")
+            .title_bar(!platform::TOUCH)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(anchor, offset)
+            .show(ctx, |ui| {
+                egui::Grid::new("picture-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label("Brightness");
+                    ui.add(egui::Slider::new(&mut look.brightness, -100.0..=100.0).step_by(1.0));
+                    ui.end_row();
+                    ui.label("Contrast");
+                    ui.add(egui::Slider::new(&mut look.contrast, -100.0..=100.0).step_by(1.0));
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.weak("Window and stream; recordings keep the camera's picture.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    done = ui.button("Done").clicked();
+                    if ui.button("Reset").clicked() {
+                        look = Look { palette: look.palette, ..Look::default() };
+                    }
+                });
+            });
+        if look != config.look {
+            self.engine.configure_live(|c| c.look = look);
+        }
+        if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.engine.save_config();
+            self.picture_dialog = false;
+        }
+    }
+
     /// The app's own tags. `badge` is the area of the user's badge, which
     /// they step aside for.
     fn overlays(
         &self,
         painter: &egui::Painter,
         rect: Rect,
-        badge: Option<Rect>,
+        badges: &[Rect],
         status: &Status,
         config: &Config,
     ) {
         let margin = 12.0;
         let gap = 6.0;
         // Top edge for a tag that would otherwise sit in `area`.
-        let below_badge = |area: Rect| match badge {
-            Some(badge) if badge.expand(gap).intersects(area) => badge.max.y + gap,
-            _ => area.min.y,
+        let below_badge = |area: Rect| {
+            badges
+                .iter()
+                .filter(|badge| badge.expand(gap).intersects(area))
+                .map(|badge| badge.max.y + gap)
+                .fold(area.min.y, f32::max)
         };
         // Next free line of the left column, under the REC tag if it is shown.
         let mut left_top = rect.min.y + margin;
@@ -568,10 +792,8 @@ impl App {
         let mut bottom = rect.max.y - margin;
         // Messages appear bottom centre; a wide badge there lifts them.
         let message_space = Rect::from_center_size(pos2(rect.center().x, bottom - 30.0), vec2(420.0, 60.0));
-        if let Some(badge) = badge
-            && badge.intersects(message_space)
-        {
-            bottom = badge.min.y - gap;
+        for badge in badges.iter().filter(|badge| badge.intersects(message_space)) {
+            bottom = bottom.min(badge.min.y - gap);
         }
         if let Some((when, text)) = &status.toast
             && when.elapsed() < TOAST_TIME
@@ -633,12 +855,19 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    // eframe keeps the window's place, size and full-screen state between
+    // runs (desktop builds have its "persistence" feature). Nothing else of
+    // egui's state is kept: settings live in the settings file.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let status = self.engine.shared.status.lock().unwrap().clone();
         let config = self.engine.shared.config.lock().unwrap().clone();
 
-        self.take_new_picture(&ctx);
+        self.take_new_picture(&ctx, frame);
         if status.device.is_none() {
             self.have_picture = false;
         }
@@ -654,13 +883,18 @@ impl eframe::App for App {
 
         // Where the picture is; the whole window while there is none.
         let mut picture = rect;
-        match (&self.texture, self.have_picture) {
+        let texture = if self.showing_effect {
+            self.effect_texture.map(|(id, _)| id)
+        } else {
+            self.texture.as_ref().map(|t| t.id())
+        };
+        match (texture, self.have_picture) {
             (Some(texture), true) => {
                 let aspect = display_aspect(config.aspect, self.picture_size);
                 let width = rect.width().min(rect.height() * aspect);
                 let target = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
                 let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                painter.image(texture.id(), target, uv, Color32::WHITE);
+                painter.image(texture, target, uv, Color32::WHITE);
                 picture = target;
             }
             _ => {
@@ -687,9 +921,10 @@ impl eframe::App for App {
                 );
             }
         }
+        self.track_mouse(&ctx, picture);
         // The badge being edited is shown as it is typed.
-        let badge = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
-        self.overlays(&painter, rect, badge, &status, &config);
+        let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
+        self.overlays(&painter, rect, &badges, &status, &config);
 
         if response.double_clicked() && !platform::TOUCH {
             Self::toggle_fullscreen(&ctx);
@@ -700,6 +935,7 @@ impl eframe::App for App {
         response.context_menu(|ui| self.menu(ui, &status, &config));
         self.stream_dialog(&ctx);
         self.overlay_dialog(&ctx);
+        self.picture_dialog(&ctx, &config);
 
         // Hide the pointer over a full-screen picture once it rests.
         let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down());
@@ -708,8 +944,7 @@ impl eframe::App for App {
         }
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let idle = self.last_pointer_move.elapsed() > CURSOR_HIDE_AFTER;
-        let dialog_open = self.stream_dialog.is_some() || self.overlay_dialog.is_some();
-        if fullscreen && idle && !ctx.any_popup_open() && !dialog_open {
+        if fullscreen && idle && !ctx.any_popup_open() && !self.dialog_open() {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
 

@@ -15,9 +15,14 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use crate::capture::{self, DeviceInfo, Mode, PixFmt, RawFrame, ReadError, Stream};
-use crate::config::{AutoRecord, Config, Container, Quality};
+use crate::config::{AutoRecord, Config, Container, Overlay, Quality};
 use crate::decode::{self, Picture};
-use crate::ffmpeg::{self, AudioDevice, Encoder, Output, Sink, SinkEvent, Spec, VideoIn};
+use crate::feed::{self, Feed};
+use crate::ffmpeg::{self, AudioDevice, Encoder, Output, Sink, SinkEvent, Spec, StreamShape, VideoIn};
+use crate::look::Tables;
+use crate::overlay;
+use crate::shader;
+use crate::subtitles;
 use crate::signal::{Detector, Metrics};
 
 pub enum Cmd {
@@ -65,11 +70,14 @@ pub struct Status {
     pub ffmpeg_found: bool,
     pub encoder: String,
     pub audio_devices: Vec<AudioDevice>,
+    /// The files in the shaders folder.
+    pub shaders: Vec<String>,
     pub toast: Option<(Instant, String)>,
 }
 
 pub struct VideoFrame {
-    pub picture: Picture,
+    /// Shared with the stream's feed, which may still be reading it.
+    pub picture: Arc<Picture>,
     /// When the frame was captured, for the latency readout.
     pub ts: Instant,
 }
@@ -91,7 +99,19 @@ pub struct Shared {
     raw: Mutex<Option<Arc<RawFrame>>>,
     raw_ready: Condvar,
     signal: Mutex<SignalState>,
+    /// Outputs that take decoded pictures instead of the camera's frames.
+    feeds: Mutex<Feeds>,
+    /// The chosen custom effect once it compiled.
+    pub shader: Mutex<Option<Arc<shader::Compiled>>>,
+    /// The pointer for the effect's `iMouse`.
+    pub mouse: Mutex<shader::Mouse>,
     shutdown: AtomicBool,
+}
+
+#[derive(Default)]
+struct Feeds {
+    stream: Option<Feed>,
+    record: Option<Feed>,
 }
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
@@ -115,6 +135,9 @@ impl Engine {
             raw: Mutex::new(None),
             raw_ready: Condvar::new(),
             signal: Mutex::new(SignalState::default()),
+            feeds: Mutex::new(Feeds::default()),
+            shader: Mutex::new(None),
+            mouse: Mutex::new(shader::Mouse::default()),
             shutdown: AtomicBool::new(false),
         });
         let repaint: Repaint = Arc::new(repaint);
@@ -155,6 +178,16 @@ impl Engine {
         }
     }
 
+    /// Changes the settings at once without saving them, for a slider
+    /// being dragged; `save_config` keeps them once it is let go.
+    pub fn configure_live(&self, change: impl FnOnce(&mut Config)) {
+        change(&mut self.shared.config.lock().unwrap());
+    }
+
+    pub fn save_config(&self) {
+        self.shared.config.lock().unwrap().save();
+    }
+
     /// Stops everything and waits until open recordings are complete files.
     pub fn shutdown(&mut self) {
         if self.threads.is_empty() {
@@ -181,6 +214,7 @@ impl Drop for Engine {
 
 fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
     let mut detector = Detector::default();
+    let mut tables = Tables::new(Default::default());
     let mut generation = 0;
     let mut last_complaint: Option<Instant> = None;
     loop {
@@ -202,10 +236,38 @@ fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
         }
         let started = Instant::now();
         match decode::decode(&frame) {
-            Ok(picture) => {
-                let grace = shared.config.lock().unwrap().grace();
+            Ok(mut picture) => {
+                let (grace, look) = {
+                    let config = shared.config.lock().unwrap();
+                    (config.grace(), config.look)
+                };
+                // The detector judges the camera's picture, not the adjusted one.
                 let (live, metrics) =
                     detector.push(&picture.pixels, picture.width, picture.height, frame.ts, grace);
+                if tables.look() != look {
+                    tables = Tables::new(look);
+                }
+                let picture = {
+                    let mut feeds = shared.feeds.lock().unwrap();
+                    let raw_wanted = feeds.record.as_ref().is_some_and(|f| f.wants(frame.ts));
+                    if raw_wanted && !look.is_neutral() {
+                        let raw = Arc::new(Picture {
+                            width: picture.width,
+                            height: picture.height,
+                            pixels: picture.pixels.clone(),
+                        });
+                        feeds.record.as_mut().unwrap().give(raw, frame.ts);
+                    }
+                    tables.apply(&mut picture.pixels);
+                    let picture = Arc::new(picture);
+                    if raw_wanted && look.is_neutral() {
+                        feeds.record.as_mut().unwrap().give(picture.clone(), frame.ts);
+                    }
+                    if let Some(feed) = feeds.stream.as_mut().filter(|f| f.wants(frame.ts)) {
+                        feed.give(picture.clone(), frame.ts);
+                    }
+                    picture
+                };
                 *shared.signal.lock().unwrap() = SignalState {
                     generation,
                     live,
@@ -255,6 +317,11 @@ struct Recording {
     copy: bool,
     /// This recording is already the second try after an encoder failure.
     retried: bool,
+    /// The OSD is painted into the frames: they come from the decoded
+    /// pictures through a feed, not from the camera.
+    burnt_in: bool,
+    /// Writes the OSD as a subtitle file next to the video; stops when dropped.
+    _subtitles: Option<subtitles::Writer>,
 }
 
 struct Worker {
@@ -277,6 +344,10 @@ struct Worker {
     next_scan: Instant,
     signal_was_live: bool,
     last_publish: Instant,
+    /// The shader file last compiled: name, time changed, size.
+    shader_seen: Option<(String, Option<std::time::SystemTime>, u64)>,
+    shader_generation: u64,
+    next_shader_look: Instant,
 }
 
 impl Worker {
@@ -303,7 +374,13 @@ impl Worker {
             next_scan: now,
             signal_was_live: false,
             last_publish: now,
+            shader_seen: None,
+            shader_generation: 0,
+            next_shader_look: now,
         };
+        if let Some(dir) = shader::dir() {
+            shader::install_examples(&dir);
+        }
         let config = worker.shared.config.lock().unwrap().clone();
         worker.look_for_ffmpeg(&config);
         if worker.ffmpeg.is_none() {
@@ -346,6 +423,7 @@ impl Worker {
             self.handle_sink_events();
             self.look_for_ffmpeg(&config);
             self.follow_selection(&config);
+            self.watch_shader(&config);
 
             if self.open.is_none() {
                 if Instant::now() >= self.next_scan {
@@ -542,11 +620,10 @@ impl Worker {
             self.status(|s| s.fps = fps);
         }
 
-        if let Some(rec) = &self.rec {
+        // The stream, and a recording with the OSD burnt in, take decoded
+        // pictures from the decode thread instead.
+        if let Some(rec) = self.rec.as_ref().filter(|r| !r.burnt_in) {
             rec.sink.push(&frame);
-        }
-        if let Some(stream) = &self.stream {
-            stream.push(&frame);
         }
     }
 
@@ -660,10 +737,18 @@ impl Worker {
             return;
         }
 
-        let copy = config.quality == Quality::Original && video.fmt == PixFmt::Mjpeg;
+        let overlay = &config.overlay;
+        // Burning the OSD in needs pictures with something to show on them.
+        let burnt_in = overlay.in_recordings
+            && overlay::scale(video.height as f32, &Overlay { show: true, ..overlay.clone() }).is_some()
+            && !overlay::items(overlay, chrono::Local::now().naive_local()).is_empty();
+        let (width, height) = (video.width & !1, video.height & !1);
+        let video = if burnt_in { VideoIn { fmt: PixFmt::Nv12, width, height, ..video } } else { video };
+        let copy = !burnt_in && config.quality == Quality::Original && video.fmt == PixFmt::Mjpeg;
         let to_mp4 = !copy && config.container == Container::Mp4;
         let stem = free_name(&dir, &chrono::Local::now().format("FPV_%Y-%m-%d_%H-%M-%S").to_string());
         let file = format!("{stem}.{}", if to_mp4 { "mp4" } else { "mkv" });
+        let fps = video.fps.0 as f64 / video.fps.1.max(1) as f64;
         let spec = Spec {
             video,
             audio: Some(config.audio.clone()).filter(|a| !a.is_empty()),
@@ -673,7 +758,24 @@ impl Worker {
         match Sink::spawn(&ffmpeg, spec, self.events_tx.clone()) {
             Ok(sink) => {
                 let since = Instant::now();
-                self.rec = Some(Recording { sink, since, copy, retried });
+                if burnt_in {
+                    let shared = self.shared.clone();
+                    let feed = Feed::start(sink.feeder(), width, height, fps, true, move || {
+                        let mut overlay = shared.config.lock().unwrap().overlay.clone();
+                        overlay.show = overlay.in_recordings;
+                        // Recordings keep the camera's picture: no effect.
+                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default() }
+                    });
+                    self.shared.feeds.lock().unwrap().record = Some(feed);
+                }
+                // A burnt-in OSD needs no subtitles on top.
+                let subtitles = (overlay.subtitles && !burnt_in)
+                    .then(|| {
+                        let overlay = Overlay { show: true, ..overlay.clone() };
+                        subtitles::start(dir.join(format!("{stem}.ass")), overlay, width as usize, height as usize)
+                    })
+                    .flatten();
+                self.rec = Some(Recording { sink, since, copy, retried, burnt_in, _subtitles: subtitles });
                 self.status(|s| s.recording = Some(RecInfo { file, since }));
             }
             Err(e) => self.toast(format!("Cannot start ffmpeg: {e}")),
@@ -683,6 +785,8 @@ impl Worker {
 
     fn stop_recording(&mut self) {
         if let Some(rec) = self.rec.take() {
+            // The feed first: ffmpeg's input ends once nothing can feed it.
+            self.shared.feeds.lock().unwrap().record = None;
             self.finishing.push(rec.sink.finish());
             self.status(|s| s.recording = None);
             (self.repaint)();
@@ -693,6 +797,7 @@ impl Worker {
     /// the very next frame, so nothing is lost between the two.
     fn split(&mut self, config: &Config) {
         if let Some(old) = self.rec.take() {
+            self.shared.feeds.lock().unwrap().record = None;
             self.start_recording(config, old.retried);
             self.finishing.push(old.sink.finish());
             if self.rec.is_none() {
@@ -717,16 +822,32 @@ impl Worker {
         let key = config.stream_key.trim();
         let url =
             if key.is_empty() { url.to_owned() } else { format!("{}/{key}", url.trim_end_matches('/')) };
-        let Some(video) = self.video_in() else { return };
+        let Some(camera) = self.video_in() else { return };
+        let shape = StreamShape::new(config.stream_kbps.clamp(300, 50_000));
+        // The stream shows what the window shows: decoded pictures with the
+        // picture adjustments, and the OSD painted in, at a whole fraction of
+        // the camera's rate.
+        let fps = ffmpeg::stream_rate(camera.fps, shape.max_fps);
+        let (width, height) = (camera.width & !1, camera.height & !1);
         let spec = Spec {
-            video,
+            video: VideoIn { fmt: PixFmt::Nv12, width, height, fps },
             audio: Some(config.audio.clone()).filter(|a| !a.is_empty()),
             encoder: self.encoder(config, true),
-            output: Output::Stream { url, kbps: config.stream_kbps.clamp(300, 50_000) },
+            output: Output::Stream { url, shape },
         };
         match Sink::spawn(&ffmpeg, spec, self.events_tx.clone()) {
             Ok(sink) => {
                 let since = sink.started;
+                let shared = self.shared.clone();
+                let rate = fps.0 as f64 / fps.1.max(1) as f64;
+                let feed = Feed::start(sink.feeder(), width, height, rate, false, move || {
+                    let mut overlay = shared.config.lock().unwrap().overlay.clone();
+                    overlay.show = overlay.in_stream;
+                    let shader = shared.shader.lock().unwrap().clone();
+                    let mouse = *shared.mouse.lock().unwrap();
+                    feed::Inputs { overlay, shader, mouse }
+                });
+                self.shared.feeds.lock().unwrap().stream = Some(feed);
                 self.stream = Some(sink);
                 self.status(|s| s.stream = StreamState::On { since });
             }
@@ -737,8 +858,57 @@ impl Worker {
 
     fn stop_stream(&mut self) {
         if let Some(sink) = self.stream.take() {
+            self.shared.feeds.lock().unwrap().stream = None;
             self.finishing.push(sink.finish());
         }
+    }
+
+    /// Keeps the list of shader files current and compiles the chosen one
+    /// whenever it is picked or saved.
+    fn watch_shader(&mut self, config: &Config) {
+        let wanted = config.shader.trim();
+        let picked = self.shader_seen.as_ref().map(|s| s.0.as_str()).unwrap_or("") != wanted;
+        if !picked && Instant::now() < self.next_shader_look {
+            return;
+        }
+        self.next_shader_look = Instant::now() + Duration::from_millis(700);
+        let Some(dir) = shader::dir() else { return };
+        let names = shader::list(&dir);
+        if self.shared.status.lock().unwrap().shaders != names {
+            self.status(|s| s.shaders = names);
+        }
+        if wanted.is_empty() {
+            if self.shader_seen.take().is_some() {
+                *self.shared.shader.lock().unwrap() = None;
+            }
+            return;
+        }
+        let path = dir.join(wanted);
+        let meta = std::fs::metadata(&path);
+        let seen = (wanted.to_owned(), meta.as_ref().ok().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()));
+        if self.shader_seen.as_ref() == Some(&seen) {
+            return;
+        }
+        self.shader_seen = Some(seen);
+        let compiled = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{wanted}: {e}"))
+            .and_then(|text| shader::compile(wanted, &text));
+        match compiled {
+            Ok(module) => {
+                self.shader_generation += 1;
+                let kind = shader::Kind::of(wanted).expect("compiled, so a shader file");
+                let generation = self.shader_generation;
+                *self.shared.shader.lock().unwrap() =
+                    Some(Arc::new(shader::Compiled { name: wanted.to_owned(), kind, module, generation }));
+                log::info!("shader {wanted} loaded");
+            }
+            Err(e) => {
+                log::warn!("shader: {e}");
+                *self.shared.shader.lock().unwrap() = None;
+                self.toast(e);
+            }
+        }
+        (self.repaint)();
     }
 
     fn status(&self, change: impl FnOnce(&mut Status)) {

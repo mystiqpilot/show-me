@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::look::Look;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Aspect {
@@ -69,10 +71,43 @@ impl Corner {
     }
 }
 
-/// The on-screen badge (a callsign in a corner). It is drawn over the
-/// picture in the window only and never reaches a recording or the stream.
-/// `opacity`, `radius`, `border` and the colours mean the same as in the
-/// callsign badge template: pixels refer to its 228 px tall badge.
+/// What the clock in the OSD shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Clock {
+    #[default]
+    Off,
+    Time,
+    DateTime,
+}
+
+impl Clock {
+    pub const ALL: [Clock; 3] = [Clock::Off, Clock::Time, Clock::DateTime];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Clock::Off => "Off",
+            Clock::Time => "Time",
+            Clock::DateTime => "Date and time",
+        }
+    }
+
+    /// `chrono` format of the clock's text.
+    pub fn format(self) -> Option<&'static str> {
+        match self {
+            Clock::Off => None,
+            Clock::Time => Some("%H:%M:%S"),
+            Clock::DateTime => Some("%Y-%m-%d %H:%M:%S"),
+        }
+    }
+}
+
+/// The OSD: a callsign badge in a corner and, if wanted, a clock in the same
+/// style. The window shows it (`show`), the stream carries it burnt in
+/// (`in_stream`), recordings get it as a subtitle file next to them and, if
+/// asked, burnt in. `opacity`, `radius`, `border` and the colours mean the
+/// same as in the callsign badge template: pixels refer to its 228 px tall
+/// badge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overlay {
@@ -90,6 +125,14 @@ pub struct Overlay {
     pub text_color: String,
     pub bg_color: String,
     pub border_color: String,
+    pub clock: Clock,
+    pub clock_position: Corner,
+    /// Burn the OSD into the stream.
+    pub in_stream: bool,
+    /// Burn the OSD into recordings too; they are then always re-encoded.
+    pub in_recordings: bool,
+    /// Write the OSD as a subtitle file next to each recording.
+    pub subtitles: bool,
 }
 
 impl Default for Overlay {
@@ -105,6 +148,11 @@ impl Default for Overlay {
             text_color: "#ffff00".into(),
             bg_color: "#000000".into(),
             border_color: "#ff0000".into(),
+            clock: Clock::Off,
+            clock_position: Corner::TopRight,
+            in_stream: true,
+            in_recordings: false,
+            subtitles: true,
         }
     }
 }
@@ -152,6 +200,10 @@ pub struct Config {
     /// Wait for the display refresh. Off shows each frame at once.
     pub vsync: bool,
     pub overlay: Overlay,
+    /// Brightness, contrast and thermal palette for the screen and the stream.
+    pub look: Look,
+    /// A custom effect after those: a file in the shaders folder; empty for none.
+    pub shader: String,
 }
 
 impl Default for Config {
@@ -175,6 +227,8 @@ impl Default for Config {
             ffmpeg: String::new(),
             vsync: false,
             overlay: Overlay::default(),
+            look: Look::default(),
+            shader: String::new(),
         }
     }
 }

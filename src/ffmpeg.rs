@@ -81,19 +81,11 @@ impl Encoder {
     /// WebRTC players cannot show B-frames (the picture stutters or stays
     /// black). Hardware encoders add B-frames by default (NVENC: two of every
     /// three frames). Every RTMP service accepts this profile.
-    fn bitrate_args(self, kbps: u32) -> Vec<String> {
+    fn bitrate_args(self, shape: &StreamShape) -> Vec<String> {
+        let kbps = shape.kbps;
         let mut args: Vec<String> = match self {
             Encoder::X264 => {
-                vec![
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-tune",
-                    "zerolatency",
-                    "-profile:v",
-                    "baseline",
-                ]
+                vec!["-c:v", "libx264", "-preset", shape.preset, "-tune", "zerolatency", "-profile:v", "baseline"]
             }
             Encoder::Nvenc => {
                 vec![
@@ -135,7 +127,7 @@ impl Encoder {
             "-maxrate".into(),
             format!("{kbps}k"),
             "-bufsize".into(),
-            format!("{}k", kbps * 2),
+            format!("{}k", ((kbps as f64 * shape.vbv_secs).round() as u32).max(1)),
         ]);
         args
     }
@@ -167,8 +159,71 @@ pub enum Output {
     },
     Stream {
         url: String,
-        kbps: u32,
+        shape: StreamShape,
     },
+}
+
+/// Everything besides the encoder that shapes a live stream. The app's
+/// values come from `StreamShape::new`; the stream lab varies each of them.
+#[derive(Clone, Debug)]
+pub struct StreamShape {
+    pub kbps: u32,
+    /// Taller pictures are scaled down to this height; 0 sends the camera's size.
+    pub max_height: u32,
+    /// Faster cameras are streamed at a half, a quarter… of their rate, to
+    /// stay at or below this; 0 sends every frame.
+    pub max_fps: f64,
+    pub keyframe_secs: f64,
+    /// The encoder's rate buffer (VBV) in seconds at the bitrate: how far a
+    /// moment of busy picture may overshoot the average.
+    pub vbv_secs: f64,
+    /// x264 speed preset; hardware encoders keep their own.
+    pub preset: &'static str,
+    pub audio_kbps: u32,
+    /// Frames ffmpeg may hold on its input while the encoder or the network is busy.
+    pub input_queue: u32,
+    /// Frames the app queues for ffmpeg; 0 sizes the queue as for a recording.
+    pub app_queue: usize,
+    /// Socket send buffer in bytes; 0 leaves it to the system.
+    pub send_buffer: u32,
+    /// A connection whose writes stall this long is given up (and retried); 0 never.
+    pub stall_timeout_secs: u32,
+    /// Frames get the time ffmpeg reads them instead of counted times, so a
+    /// gap in the input stays a gap in the stream.
+    pub wallclock: bool,
+    /// Smooths moving noise (analog video) before encoding, so the bits go
+    /// to the picture rather than to the snow.
+    pub denoise: bool,
+}
+
+impl StreamShape {
+    pub fn new(kbps: u32) -> StreamShape {
+        StreamShape {
+            kbps,
+            max_height: 0,
+            max_fps: 0.0,
+            keyframe_secs: 2.0,
+            vbv_secs: 2.0,
+            preset: "veryfast",
+            audio_kbps: 128,
+            input_queue: 512,
+            app_queue: 0,
+            send_buffer: 0,
+            stall_timeout_secs: 0,
+            wallclock: false,
+            denoise: false,
+        }
+    }
+}
+
+/// The camera's rate halved until it is at most `max` (0: no limit), so
+/// that every streamed frame is a whole captured frame.
+pub fn stream_rate(camera: (u32, u32), max: f64) -> (u32, u32) {
+    let (num, mut den) = (camera.0, camera.1.max(1));
+    while max > 0.0 && num as f64 / den as f64 > max + 0.5 {
+        den *= 2;
+    }
+    (num, den)
 }
 
 #[derive(Clone, Debug)]
@@ -186,8 +241,15 @@ pub fn build_args(spec: &Spec) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| s.to_string()));
 
+    let shape = match &spec.output {
+        Output::Stream { shape, .. } => Some(shape),
+        Output::Record { .. } => None,
+    };
     push(&["-hide_banner", "-loglevel", "warning", "-nostats", "-y"]);
-    push(&["-thread_queue_size", "512"]);
+    push(&["-thread_queue_size", &shape.map_or(512, |s| s.input_queue).to_string()]);
+    if shape.is_some_and(|s| s.wallclock) {
+        push(&["-use_wallclock_as_timestamps", "1"]);
+    }
     match v.fmt.ffmpeg_pix_fmt() {
         None => push(&["-f", "mjpeg", "-framerate", &rate, "-i", "pipe:0"]),
         Some(pix) => push(&[
@@ -228,21 +290,36 @@ pub fn build_args(spec: &Spec) -> Vec<String> {
         push(&["-map", "1:a:0"]);
     }
 
-    let keyframes = ((v.fps_f64() * 2.0).round() as u32).max(2).to_string();
+    let key_secs = shape.map_or(2.0, |s| s.keyframe_secs);
+    let keyframes = ((v.fps_f64() * key_secs).round() as u32).max(1).to_string();
     match &spec.output {
         Output::Record { copy: true, .. } => push(&["-c:v", "copy"]),
         Output::Record { .. } => {
             push(&spec.encoder.quality_args());
             push(&["-pix_fmt", spec.encoder.pix_fmt(), "-g", &keyframes]);
         }
-        Output::Stream { kbps, .. } => {
-            let args = spec.encoder.bitrate_args(*kbps);
+        Output::Stream { shape, .. } => {
+            let mut filters = Vec::new();
+            if shape.denoise {
+                filters.push("hqdn3d".to_owned());
+            }
+            if shape.max_height > 0 && v.height > shape.max_height {
+                filters.push(format!("scale=-2:{}", shape.max_height));
+            }
+            if !filters.is_empty() {
+                push(&["-vf", &filters.join(",")]);
+            }
+            let args = spec.encoder.bitrate_args(shape);
             push(&args.iter().map(String::as_str).collect::<Vec<_>>());
             push(&["-pix_fmt", spec.encoder.pix_fmt(), "-g", &keyframes]);
+            if shape.wallclock {
+                push(&["-fps_mode", "passthrough"]);
+            }
         }
     }
     if has_audio {
-        push(&["-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-shortest"]);
+        let audio_kbps = format!("{}k", shape.map_or(128, |s| s.audio_kbps));
+        push(&["-c:a", "aac", "-b:a", &audio_kbps, "-ar", "44100", "-shortest"]);
     }
 
     match &spec.output {
@@ -250,7 +327,14 @@ pub fn build_args(spec: &Spec) -> Vec<String> {
             push(&["-f", "matroska", "-flush_packets", "1"]);
             a.push(path.to_string_lossy().into_owned());
         }
-        Output::Stream { url, .. } => {
+        Output::Stream { url, shape } => {
+            if shape.send_buffer > 0 {
+                push(&["-send_buffer_size", &shape.send_buffer.to_string()]);
+            }
+            if shape.stall_timeout_secs > 0 {
+                // Not "-timeout": for RTMP that one means listening.
+                push(&["-rw_timeout", &(shape.stall_timeout_secs as u64 * 1_000_000).to_string()]);
+            }
             push(&["-f", "flv", "-flvflags", "no_duration_filesize"]);
             a.push(url.clone());
         }
@@ -328,7 +412,10 @@ impl Sink {
             .frame_bytes(spec.video.width, spec.video.height)
             .unwrap_or(spec.video.width as usize * spec.video.height as usize / 4)
             .max(1);
-        let capacity = (100_000_000 / frame_bytes).clamp(4, 120);
+        let capacity = match &spec.output {
+            Output::Stream { shape, .. } if shape.app_queue > 0 => shape.app_queue,
+            _ => (100_000_000 / frame_bytes).clamp(4, 120),
+        };
         let (tx, rx) = bounded(capacity);
 
         let shared = Arc::new(Shared { alive: AtomicBool::new(true), dropped: AtomicU64::new(0) });
@@ -343,13 +430,13 @@ impl Sink {
 
     /// Never blocks: if ffmpeg cannot keep up the frame is dropped and counted.
     pub fn push(&self, frame: &Arc<RawFrame>) {
-        match self.tx.try_send(frame.clone()) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-            }
-            Err(TrySendError::Disconnected(_)) => {}
-        }
+        self.feeder().push(frame);
+    }
+
+    /// A handle another thread can push frames through. ffmpeg's input ends
+    /// once the sink is finished and every feeder is dropped.
+    pub fn feeder(&self) -> Feeder {
+        Feeder { tx: self.tx.clone(), shared: self.shared.clone() }
     }
 
     /// False once ffmpeg has stopped taking frames.
@@ -366,6 +453,25 @@ impl Sink {
     pub fn finish(self) -> JoinHandle<()> {
         drop(self.tx);
         self.join
+    }
+}
+
+#[derive(Clone)]
+pub struct Feeder {
+    tx: Sender<Arc<RawFrame>>,
+    shared: Arc<Shared>,
+}
+
+impl Feeder {
+    /// Never blocks: if ffmpeg cannot keep up the frame is dropped and counted.
+    pub fn push(&self, frame: &Arc<RawFrame>) {
+        match self.tx.try_send(frame.clone()) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
     }
 }
 
@@ -426,6 +532,8 @@ fn feed(
         let has_data = if ok { size > 0 } else { size > 8 * 1024 };
         if !has_data {
             let _ = std::fs::remove_file(path);
+            // Its OSD subtitle file, if one was written.
+            let _ = std::fs::remove_file(path.with_extension("ass"));
         } else if ok && *to_mp4 {
             let _ = events.send(SinkEvent::Saved(remux_to_mp4(&ffmpeg, path)));
         } else {
@@ -765,7 +873,7 @@ pub fn probe_encoders(ffmpeg: &Path) -> Probed {
     let stream = if record == Encoder::X264 {
         Encoder::X264 // no hardware encoder works at all
     } else {
-        first_working(&|e| e.bitrate_args(2500))
+        first_working(&|e| e.bitrate_args(&StreamShape::new(2500)))
     };
     Probed { record, stream }
 }
@@ -852,6 +960,17 @@ fn parse_dshow_audio(text: &str) -> Vec<AudioDevice> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn stream_rate_halves_fast_cameras() {
+        assert_eq!(stream_rate((60, 1), 30.0), (60, 2));
+        assert_eq!(stream_rate((60000, 1001), 30.0), (60000, 2002));
+        assert_eq!(stream_rate((50, 1), 30.0), (50, 2));
+        assert_eq!(stream_rate((120, 1), 30.0), (120, 4));
+        assert_eq!(stream_rate((30, 1), 30.0), (30, 1));
+        assert_eq!(stream_rate((25, 1), 30.0), (25, 1));
+        assert_eq!(stream_rate((60, 1), 0.0), (60, 1));
+    }
+
     fn video(fmt: PixFmt) -> VideoIn {
         VideoIn { fmt, width: 1280, height: 720, fps: (30, 1) }
     }
@@ -907,7 +1026,7 @@ mod tests {
             video: video(PixFmt::Mjpeg),
             audio: None,
             encoder: Encoder::X264,
-            output: Output::Stream { url: "rtmps://host/app/key".into(), kbps: 4500 },
+            output: Output::Stream { url: "rtmps://host/app/key".into(), shape: StreamShape::new(4500) },
         });
         assert!(args.contains("anullsrc"), "{args}");
         assert!(args.contains("-map 0:v:0 -map 1:a:0"), "{args}");
@@ -923,7 +1042,7 @@ mod tests {
                 video: video(PixFmt::Yuyv),
                 audio: None,
                 encoder,
-                output: Output::Stream { url: "rtmp://host/app/key".into(), kbps: 2500 },
+                output: Output::Stream { url: "rtmp://host/app/key".into(), shape: StreamShape::new(2500) },
             });
             assert!(
                 args.contains("-profile:v baseline") || args.contains("-profile:v constrained_baseline"),

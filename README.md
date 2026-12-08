@@ -16,7 +16,8 @@ right-click menu (on a phone: touch and hold).
 | Record / stop | `R` |
 | Split: close this file, start the next without losing a frame | `S` |
 | Statistics (format, real frame rate, delay, signal measures) | `I` |
-| Show / hide the callsign overlay | `O` |
+| Show / hide the overlay on screen | `O` |
+| Next thermal palette | `T` |
 
 **Auto record** (menu):
 
@@ -36,12 +37,39 @@ A recording is written as Matroska and turned into MP4 when it is closed, so a c
 battery or a pulled cable never costs more than the last second: what is left is a playable
 `.mkv`.
 
-**Overlay**: a callsign badge in a corner of the picture, in the format of the usual OSD
-callsign badges (Fira Sans ExtraBold on a rounded, semi-transparent background with a border).
-*Overlay settings…* sets the text, the corner, the size, the background opacity, the corner
-rounding, the border width and the text, background and border colours; every change shows at
-once, and *Reset to defaults* brings back yellow text on black at 68.3 % with a red border.
-The badge is drawn by the window only: **recordings and the stream never contain it.**
+**Overlay (OSD)**: a callsign badge in a corner of the picture, in the format of the usual OSD
+callsign badges (Fira Sans ExtraBold on a rounded, semi-transparent background with a border),
+and if wanted a clock (time, or date and time) in the same style in another corner.
+*Overlay settings…* sets the text, the clock, the corners, the size, the background opacity,
+the corner rounding, the border width and the text, background and border colours; every
+change shows at once, and *Reset to defaults* brings back yellow text on black at 68.3 % with a
+red border. Where it goes:
+
+- the window, while *Show on screen* is on (`O`);
+- the stream, while *Show in the stream* is on (the default);
+- recordings get it as a subtitle file next to the video (`<name>.ass`), which players such as
+  VLC, mpv or MPC-HC show over the video by themselves and can switch off; the badge is drawn
+  as graphics, so it looks like the one on screen. *Burn into recordings* paints it into the
+  video instead (the recording is then always re-encoded, also with *Original* quality).
+
+**Picture** (menu): *Brightness and contrast…*, a *Thermal palette* that turns the picture into
+grey levels and colours them as thermal cameras do (White hot, Black hot, Ironbow, Rainbow,
+Rainbow HC, Lava, Arctic, Sepia; `T` steps through them), and a custom *Shader*. All of them
+change the window and the stream; **recordings keep the camera's own picture**.
+
+**Shaders**: picture effects that run on the graphics card. They live in a `shaders` folder
+next to the settings file (*Open shaders folder* in the menu), which starts with the built-in
+palettes and brightness/contrast as editable examples. Two kinds of file:
+
+- `.glsl`: a single-pass Shadertoy "Image" shader, `mainImage(out vec4 fragColor, in vec2
+  fragCoord)` with `iChannel0` (the camera), `iResolution`, `iTime`, `iTimeDelta`, `iFrame`,
+  `iFrameRate`, `iMouse` (pointer while the left button is held) and `iDate`, so most effects
+  from shadertoy.com that use one input run as they are;
+- `.wgsl`: `fn main_image(frag_coord: vec2f) -> vec4f` with `channel0`, `channel0_sampler` and
+  `inputs`.
+
+A shader is reloaded as soon as its file is saved; a mistake shows as a message with the line
+number, and the picture goes on without the effect. The folder's `README.txt` has the details.
 
 **Streaming** (RTMP/RTMPS): *Stream settings…* takes the server URL
 (for example `rtmps://a.rtmps.youtube.com/live2`) and the stream key once, then
@@ -111,9 +139,11 @@ The menu writes it; a few keys exist only here:
 | `vsync` | `false` | `true` waits for the display refresh (no tearing, up to one refresh more delay) |
 
 The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `position`,
-`size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`). `radius` and
-`border` are in pixels of the 228 px tall badge template, so values from a badge made
-elsewhere give the same look.
+`size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`, `clock`,
+`clock_position`, `in_stream`, `in_recordings`, `subtitles`). `radius` and `border` are in
+pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
+look. Brightness, contrast and palette are in a `[look]` table, the chosen shader in `shader`.
+The window's place and size are kept by the app itself (`app.ron` in the user data folder).
 
 ## Build
 
@@ -162,3 +192,5 @@ Open Font License 1.1: `assets/fonts/OFL.txt`.
 - Interlaced analog video is shown as it arrives (no deinterlacing).
 - The stream key is stored in the settings file in plain text and is visible in the process
   list while streaming.
+- Shaders: one pass and one input; Shadertoy's buffers, extra channels, keyboard and sound
+  inputs are not there. On a phone only the shaders that come with the app can be picked.

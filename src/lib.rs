@@ -8,11 +8,17 @@ mod app;
 mod capture;
 mod config;
 mod decode;
+mod effect;
 mod engine;
+mod feed;
 mod ffmpeg;
+mod look;
+mod osd;
 mod overlay;
 mod platform;
+mod shader;
 mod signal;
+mod subtitles;
 
 use eframe::egui;
 use eframe::wgpu::PresentMode;

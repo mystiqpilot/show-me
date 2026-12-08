@@ -1,7 +1,8 @@
-//! The on-screen badge: a callsign in the corner of the picture.
+//! The OSD: a callsign badge in a corner of the picture, and a clock in the
+//! same style if wanted.
 //!
-//! It is drawn by the window over the video and exists only there. Recordings
-//! and the stream are made from the camera's own frames, so they stay clean.
+//! The window draws it over the video with egui; `osd.rs` paints the same
+//! layout into stream frames (and recordings, if asked).
 //!
 //! The badge follows the callsign badge template: Fira Sans ExtraBold on a
 //! rounded, semi-transparent background with a border. All measures below are
@@ -29,7 +30,7 @@ pub const DEFAULT_BORDER: f32 = 10.5;
 /// Distance of the badge from the picture's edges, as a share of its height.
 const MARGIN: f32 = 0.03;
 const FAMILY: &str = "badge";
-static FONT: &[u8] = include_bytes!("../assets/fonts/FiraSans-ExtraBold.ttf");
+pub(crate) static FONT: &[u8] = include_bytes!("../assets/fonts/FiraSans-ExtraBold.ttf");
 
 /// Makes the badge font known to egui. Characters it lacks fall back to the
 /// app's normal fonts.
@@ -93,52 +94,131 @@ fn badge_size(ink_width: f32, border: f32, k: f32) -> Vec2 {
 }
 
 fn font(k: f32) -> FontId {
-    FontId::new(FONT_SIZE * k, FontFamily::Name(FAMILY.into()))
+    FontId::new(font_px(k), FontFamily::Name(FAMILY.into()))
 }
 
-/// Draws the badge into its corner of `picture`. Returns the area it covers,
-/// or `None` when there is nothing to show.
-pub fn draw(painter: &egui::Painter, picture: Rect, overlay: &Overlay) -> Option<Rect> {
-    let text = overlay.text.trim();
-    if !overlay.show || text.is_empty() || picture.height() < 40.0 {
+/// Font size in pixels at scale `k`.
+pub fn font_px(k: f32) -> f32 {
+    FONT_SIZE * k
+}
+
+/// The badge's scale (1 = the template's 228 px) in a picture `picture_height`
+/// tall, or `None` when no badge is shown there.
+pub fn scale(picture_height: f32, overlay: &Overlay) -> Option<f32> {
+    if !overlay.show || picture_height < 40.0 {
         return None;
     }
-    let height = (picture.height() * overlay.size.clamp(2.0, 40.0) / 100.0).max(14.0);
-    let k = height / TEMPLATE_HEIGHT;
+    let height = (picture_height * overlay.size.clamp(2.0, 40.0) / 100.0).max(14.0);
+    Some(height / TEMPLATE_HEIGHT)
+}
+
+/// How one badge is laid out and painted, in the picture's own units:
+/// window points on screen, pixels in a frame.
+pub struct Badge {
+    pub area: Rect,
+    pub radius: f32,
+    pub border: f32,
+    /// Background, not premultiplied.
+    pub fill: [u8; 4],
+    pub border_color: [u8; 3],
+    pub text_color: [u8; 3],
+    /// Where the text's baseline starts, so that the painted text (whose
+    /// left edge is `ink_left` from that start) is centred in the badge.
+    pub text_origin: Pos2,
+}
+
+/// The text a badge is sized for: digits count as zeros, so that a clock's
+/// badge keeps its width from one second to the next.
+pub fn sizing_text(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
+/// Places a badge whose text, set at `font_px(k)`, paints from `ink_left`
+/// to `ink_left + ink_width` (from where the baseline starts). The badge is
+/// sized for `box_width` of text, at least the painted width.
+#[allow(clippy::too_many_arguments)]
+pub fn place(
+    picture: Rect,
+    corner: Corner,
+    overlay: &Overlay,
+    k: f32,
+    ink_left: f32,
+    ink_width: f32,
+    box_width: f32,
+) -> Badge {
     let border = overlay.border.clamp(0.0, 30.0);
-
-    let text_color = color(&overlay.text_color, [0xff, 0xff, 0x00]);
-    let galley = painter.layout_no_wrap(text.to_owned(), font(k), text_color);
-    let ink = ink(&galley)?;
-    let size = badge_size(ink.width, border, k);
-
+    let size = badge_size(ink_width.max(box_width), border, k);
     let margin = picture.height() * MARGIN;
-    let x = match overlay.position {
+    let x = match corner {
         Corner::TopLeft | Corner::BottomLeft => picture.min.x + margin,
         Corner::TopRight | Corner::BottomRight => picture.max.x - margin - size.x,
     };
-    let y = match overlay.position {
+    let y = match corner {
         Corner::TopLeft | Corner::TopRight => picture.min.y + margin,
         Corner::BottomLeft | Corner::BottomRight => picture.max.y - margin - size.y,
     };
     let area = Rect::from_min_size(Pos2::new(x.round(), y.round()), size);
-
     let [r, g, b] = parse_color(&overlay.bg_color).unwrap_or([0, 0, 0]);
     let alpha = (overlay.opacity.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8;
-    let radius = (overlay.radius.clamp(0.0, TEMPLATE_HEIGHT / 2.0) * k).min(height / 2.0);
-    painter.rect(
-        area,
-        CornerRadius::same(radius.round().min(255.0) as u8),
-        Color32::from_rgba_unmultiplied(r, g, b, alpha),
-        Stroke::new(border * k, color(&overlay.border_color, [0xff, 0x00, 0x00])),
-        StrokeKind::Inside,
-    );
-
     // The painted text, not its advance box, is centred, as in the template.
-    let origin =
-        Pos2::new(area.center().x - ink.width / 2.0 - ink.left, area.min.y + BASELINE * k - ink.baseline);
-    painter.galley(origin, galley, text_color);
-    Some(area)
+    let text_origin = Pos2::new(area.center().x - ink_width / 2.0 - ink_left, area.min.y + BASELINE * k);
+    Badge {
+        area,
+        radius: (overlay.radius.clamp(0.0, TEMPLATE_HEIGHT / 2.0) * k).min(size.y / 2.0),
+        border: border * k,
+        fill: [r, g, b, alpha],
+        border_color: parse_color(&overlay.border_color).unwrap_or([0xff, 0x00, 0x00]),
+        text_color: parse_color(&overlay.text_color).unwrap_or([0xff, 0xff, 0x00]),
+        text_origin,
+    }
+}
+
+/// The texts the OSD shows and their corners: the callsign badge, and the
+/// clock when it is switched on. `now` is the local time to show.
+pub fn items(overlay: &Overlay, now: chrono::NaiveDateTime) -> Vec<(String, Corner)> {
+    let mut items = Vec::new();
+    let text = overlay.text.trim();
+    if !text.is_empty() {
+        items.push((text.to_owned(), overlay.position));
+    }
+    if let Some(format) = overlay.clock.format() {
+        items.push((now.format(format).to_string(), overlay.clock_position));
+    }
+    items
+}
+
+/// Draws the OSD into its corners of `picture`. Returns the areas it
+/// covers.
+pub fn draw(painter: &egui::Painter, picture: Rect, overlay: &Overlay) -> Vec<Rect> {
+    let Some(k) = scale(picture.height(), overlay) else { return Vec::new() };
+    let mut areas = Vec::new();
+    for (text, corner) in items(overlay, chrono::Local::now().naive_local()) {
+        let probe = color(&overlay.text_color, [0xff, 0xff, 0x00]);
+        let sizing = sizing_text(&text);
+        let box_width = if sizing == text {
+            0.0
+        } else {
+            ink(&painter.layout_no_wrap(sizing, font(k), probe)).map_or(0.0, |i| i.width)
+        };
+        let galley = painter.layout_no_wrap(text, font(k), probe);
+        let Some(ink) = ink(&galley) else { continue };
+        // The galley's own baseline sits `ink.baseline` below its top.
+        let badge = place(picture, corner, overlay, k, ink.left, ink.width, box_width);
+        let [r, g, b, a] = badge.fill;
+        let [br, bg, bb] = badge.border_color;
+        painter.rect(
+            badge.area,
+            CornerRadius::same(badge.radius.round().min(255.0) as u8),
+            Color32::from_rgba_unmultiplied(r, g, b, a),
+            Stroke::new(badge.border, Color32::from_rgb(br, bg, bb)),
+            StrokeKind::Inside,
+        );
+        let [tr, tg, tb] = badge.text_color;
+        let origin = Pos2::new(badge.text_origin.x, badge.text_origin.y - ink.baseline);
+        painter.galley(origin, galley, Color32::from_rgb(tr, tg, tb));
+        areas.push(badge.area);
+    }
+    areas
 }
 
 #[cfg(test)]

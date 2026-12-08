@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -57,6 +57,30 @@ stream_kbps = 2500" ;;
             extra='
 [overlay]
 text = "Тест 07"' ;;
+  shader)   rtmp_port=$(free_port)
+            cfg="stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\"
+stream_kbps = 2500
+shader = \"thermal-ironbow.glsl\""
+            extra='
+[overlay]
+text = "Тест 07"
+clock = "time"' ;;
+  look)     cfg='auto_record = "connect"'
+            extra='
+[overlay]
+text = "Тест 07"
+clock = "date-time"
+in_recordings = false
+subtitles = true' ;;
+  burnin)   cfg='auto_record = "connect"'
+            extra='
+[overlay]
+text = "Тест 07"
+clock = "time"
+in_recordings = true
+[look]
+palette = "ironbow"' ;;
   *) echo "unknown run"; exit 2 ;;
 esac
 printf '%s\nshow_stats = true\nrecord_dir = "%s"\nencoder = "%s"\n%s\n' \
@@ -95,7 +119,7 @@ case "$run" in
     sleep 8; shot device-gone              # device unplugged at 70 s
     sleep 10; shot device-back             # back at 76 s, third file
     x close; wait \$app ;;
-  mjpeg|original)
+  mjpeg|original|burnin)
     start_x11; sleep 9; shot recording
     x close; wait \$app ;;
   overlay)
@@ -103,7 +127,33 @@ case "$run" in
     x key o; sleep 1; shot hidden            # O hides it
     x key o; sleep 0.5
     x rclick 0.3 0.05; sleep 1; shot menu
-    x click 0.354 0.706; sleep 1.5; shot settings   # "Overlay settings…"
+    x click 0.354 0.754; sleep 1.5; shot settings   # "Overlay settings…"
+    x key Escape; sleep 1
+    x close; wait \$app ;;
+  shader)
+    # The examples are installed next to the settings file at start.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; sleep 3; shot effect                  # ironbow from the GLSL example
+    x rclick 0.3 0.05; sleep 1
+    x click 0.354 0.433; sleep 6; shot streaming     # "Start streaming"
+    cp shaders/thermal-ironbow.glsl shaders/ironbow.bak
+    printf 'vec3 broken(\n' >> shaders/thermal-ironbow.glsl; sleep 2.5; shot shader-error
+    cp shaders/ironbow.bak shaders/thermal-ironbow.glsl; sleep 2.5; shot restored
+    x rclick 0.3 0.05; sleep 1; shot menu
+    x move 0.344 0.668; sleep 1; shot picture-menu   # Picture
+    x move 0.62 0.668; sleep 0.3; x move 0.62 0.711; sleep 1; shot palette-menu   # Thermal palette
+    x move 0.62 0.754; sleep 1; shot shader-menu     # Shader
+    x key Escape; sleep 0.5; x key Escape; sleep 0.5; x key Escape; sleep 0.5
+    x close; wait \$app
+    wait \$server ;;
+  look)
+    start_x11; sleep 3; shot plain
+    x key t; sleep 1; shot palette-1                 # T: next thermal palette
+    x key t; sleep 1; shot palette-2
+    x rclick 0.3 0.05; sleep 1
+    x move 0.344 0.668; sleep 0.7; x move 0.62 0.668; sleep 0.5
+    x click 0.62 0.668; sleep 1.5; shot picture-dialog   # "Brightness and contrast…"
     x key Escape; sleep 1
     x close; wait \$app ;;
   stream)
@@ -139,8 +189,20 @@ probe() {
 }
 # The badge is drawn by the window only: a frame taken from the file must
 # not have it. Saved for a look next to the screenshot.
+if [ "$run" = shader ] && [ -s "$out/received.flv" ]; then
+  # The stream carries the effect: one frame while it ran, one from the broken spell.
+  ffmpeg -hide_banner -loglevel error -y -ss 3 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+fi
+if [ "$run" = look ] || [ "$run" = burnin ]; then
+  # Recordings keep the camera's picture, the OSD comes as a subtitle file.
+  for f in "$out"/rec/*.m*; do
+    ffmpeg -hide_banner -loglevel error -y -ss 5 -i "$f" -frames:v 1 "$out/frame-from-file.png"
+  done
+  ls -l "$out"/rec/
+  head -30 "$out"/rec/*.ass 2>/dev/null | cut -c1-160
+fi
 if [ "$run" = overlay ]; then
-  for f in "$out"/rec/*; do
+  for f in "$out"/rec/*.m*; do
     ffmpeg -hide_banner -loglevel error -y -ss 2 -i "$f" -frames:v 1 "$out/frame-from-file.png"
   done
 fi

@@ -25,10 +25,21 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow = "1"
 log = "0.4"
 bytemuck = "1"
+# Painting the OSD into stream frames: the same font shaping, outlines and
+# CPU renderer egui itself uses (no crates beyond egui's own).
+harfrust = "0.12"
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.2", default-features = false, features = ["std", "u8_pipeline"] }
+# Custom picture effects: the same wgpu the window draws with, plus its shader
+# compiler for Shadertoy-style GLSL; a blocking wait for the stream's GPU work.
+wgpu = { version = "30", default-features = false, features = ["glsl", "naga-ir"] }
+naga = { version = "30", features = ["glsl-in", "wgsl-in"] }
+pollster = "1"
 
-# Desktop only: window system backends, clipboard, folder dialog, signals.
+# Desktop only: window system backends, clipboard, the window's place and size
+# kept between runs (persistence), folder dialog, signals.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wayland", "x11", "clipboard"] }
+eframe = { version = "0.37", default-features = false, features = ["wayland", "x11", "clipboard", "persistence"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 open = "5"
 ctrlc = { version = "3", features = ["termination"] }
