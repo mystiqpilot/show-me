@@ -231,5 +231,7 @@ mod tests {
         let live = icons.get(false, StreamMark::Live);
         let i = (128 * live.width as usize + 46) * 4;
         assert_eq!(&live.rgba[i..i + 3], &GREEN);
+        // The app icon's own dot is grey too, yet stays out of that recolouring.
+        assert_eq!(dot(&live), GREY);
     }
 }

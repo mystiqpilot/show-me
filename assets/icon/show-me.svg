@@ -2,5 +2,5 @@
   <rect width="512" height="512" rx="112" fill="#15191e"/>
   <rect x="84" y="132" width="344" height="248" rx="40" fill="none" stroke="#f2f4f7" stroke-width="36"/>
   <path d="M214 204 L318 256 L214 308 Z" fill="#ffd60a" stroke="#ffd60a" stroke-width="20" stroke-linejoin="round"/>
-  <circle cx="404" cy="108" r="44" fill="#eb3c32" stroke="#15191e" stroke-width="16"/>
+  <circle cx="404" cy="108" r="44" fill="#7d848c" stroke="#15191e" stroke-width="16"/>
 </svg>

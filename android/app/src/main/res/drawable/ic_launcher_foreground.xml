@@ -24,7 +24,7 @@
             android:strokeLineJoin="round" />
         <path
             android:pathData="M360,108a44,44 0 1 0 88,0a44,44 0 1 0 -88,0z"
-            android:fillColor="#EB3C32"
+            android:fillColor="#7D848C"
             android:strokeColor="#15191E"
             android:strokeWidth="16" />
     </group>
