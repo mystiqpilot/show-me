@@ -13,6 +13,11 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/e2e/$run"
 src="$root/target/e2e-src"
 bin="${SHOWME_E2E_BIN:-$root/target/release/show-me}"
+case "$run" in window*)
+  # Without pywayland every move and resize silently does nothing.
+  "${SHOWME_E2E_PYTHON:-python3}" -c 'import pywayland' 2>/dev/null \
+    || { echo "the window runs need SHOWME_E2E_PYTHON set to a python with pywayland"; exit 2; } ;;
+esac
 rm -rf "$out"; mkdir -p "$out/rec" "$out/xdg/config" "$out/xdg/data" "$out/xdg/cache" "$src"
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
