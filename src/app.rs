@@ -14,6 +14,7 @@ use crate::effect::Effect;
 use crate::engine::{Cmd, Engine, Status, StreamState, VideoFrame};
 use crate::feed::FREEZE_AFTER;
 use crate::i18n::{self, Lang, tr};
+use crate::icons;
 use crate::osd;
 use crate::look::{Look, Palette};
 use crate::overlay;
@@ -299,12 +300,12 @@ impl App {
         let recording = status.recording.is_some();
         let can_record = status.ffmpeg_found && (status.device.is_some() || recording);
 
-        let label = if recording { tr("Stop recording") } else { tr("Record") };
-        if ui.add_enabled(can_record, menu_item(label, "R")).clicked() {
+        let (glyph, label) = if recording { (icons::STOP, tr("Stop recording")) } else { (icons::RECORD, tr("Record")) };
+        if ui.add_enabled(can_record, menu_item((icons::icon(glyph).color(icons::RED), label), "R")).clicked() {
             self.engine.send(Cmd::ToggleRecord);
             ui.close();
         }
-        if ui.add_enabled(recording, menu_item(tr("Split now"), "S")).clicked() {
+        if ui.add_enabled(recording, menu_item(row(icons::SCISSORS, tr("Split now")), "S")).clicked() {
             self.engine.send(Cmd::Split);
             ui.close();
         }
@@ -312,7 +313,7 @@ impl App {
             ui.weak(tr("ffmpeg not found: no recording"));
         }
 
-        ui.menu_button(tr("Auto record"), |ui| {
+        ui.menu_button(row(icons::MAGIC_WAND, tr("Auto record")), |ui| {
             let choices = [
                 (AutoRecord::Off, tr("Off")),
                 (AutoRecord::Connect, tr("While the device is connected")),
@@ -325,7 +326,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button(tr("Split every"), |ui| {
+        ui.menu_button(row(icons::TIMER, tr("Split every")), |ui| {
             for minutes in [0u32, 1, 2, 3, 5, 10, 15, 30] {
                 let text = if minutes == 0 { tr("Off").to_owned() } else { tr("{n} min").replace("{n}", &minutes.to_string()) };
                 if ui.radio(config.split_minutes == minutes, text).clicked() {
@@ -334,7 +335,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button(tr("Quality"), |ui| {
+        ui.menu_button(row(icons::FILM_STRIP, tr("Quality")), |ui| {
             let choices =
                 [(Quality::H264, tr("Compact (H.264)")), (Quality::Original, tr("Original (MJPEG, large files)"))];
             for (value, text) in choices {
@@ -346,7 +347,7 @@ impl App {
         });
         // No sound on a phone yet: the bundled ffmpeg has no audio input there.
         #[cfg(not(target_os = "android"))]
-        ui.menu_button(tr("Sound"), |ui| {
+        ui.menu_button(row(icons::MICROPHONE, tr("Sound")), |ui| {
             if ui.radio(config.audio.is_empty(), tr("None")).clicked() {
                 self.engine.configure(|c| c.audio.clear());
                 ui.close();
@@ -361,11 +362,11 @@ impl App {
         });
         #[cfg(not(target_os = "android"))]
         {
-            if ui.button(tr("Recordings folder…")).clicked() {
+            if ui.button(row(icons::FOLDER, tr("Recordings folder…"))).clicked() {
                 self.pick_folder(ui.ctx(), config);
                 ui.close();
             }
-            if ui.button(tr("Open recordings folder")).clicked() {
+            if ui.button(row(icons::FOLDER_OPEN, tr("Open recordings folder"))).clicked() {
                 let dir = config.record_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = open::that_detached(&dir);
@@ -377,12 +378,13 @@ impl App {
 
         ui.separator();
         let streaming = status.stream != StreamState::Off;
-        let label = if streaming { tr("Stop streaming") } else { tr("Start streaming") };
-        if ui.add_enabled(status.ffmpeg_found, egui::Button::new(label)).clicked() {
+        let (glyph, label) =
+            if streaming { (icons::STOP_CIRCLE, tr("Stop streaming")) } else { (icons::BROADCAST, tr("Start streaming")) };
+        if ui.add_enabled(status.ffmpeg_found, egui::Button::new(row(glyph, label))).clicked() {
             self.engine.send(Cmd::ToggleStream);
             ui.close();
         }
-        ui.menu_button(tr("Stream settings"), |ui| {
+        ui.menu_button(row(icons::SLIDERS, tr("Stream settings")), |ui| {
             if ui.button(tr("Server and key…")).clicked() {
                 self.stream_dialog = Some(StreamDraft {
                     url: config.stream_url.clone(),
@@ -408,7 +410,7 @@ impl App {
         });
 
         ui.separator();
-        ui.menu_button(tr("Device"), |ui| {
+        ui.menu_button(row(icons::WEBCAM, tr("Device")), |ui| {
             if status.devices.is_empty() {
                 ui.weak(tr("No video device found"));
             }
@@ -426,7 +428,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button(tr("Format"), |ui| {
+        ui.menu_button(row(icons::FILM_SLATE, tr("Format")), |ui| {
             if ui.radio(config.mode.is_empty(), tr("Auto")).clicked() {
                 self.engine.configure(|c| c.mode.clear());
                 ui.close();
@@ -442,7 +444,7 @@ impl App {
                 }
             });
         });
-        ui.menu_button(tr("Aspect"), |ui| {
+        ui.menu_button(row(icons::FRAME_CORNERS, tr("Aspect")), |ui| {
             let choices = [(Aspect::Auto, tr("Auto")), (Aspect::FourThree, "4:3"), (Aspect::SixteenNine, "16:9")];
             for (value, text) in choices {
                 if ui.radio(config.aspect == value, text).clicked() {
@@ -451,7 +453,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button(tr("Picture"), |ui| {
+        ui.menu_button(row(icons::PALETTE, tr("Picture")), |ui| {
             if ui.button(tr("Brightness and contrast…")).clicked() {
                 self.picture_dialog = true;
                 ui.close();
@@ -495,7 +497,7 @@ impl App {
             });
         });
         // Submenus keep the menu short enough for a small window.
-        ui.menu_button(tr("Overlay"), |ui| {
+        ui.menu_button(row(icons::BADGE, tr("Overlay")), |ui| {
             let has_osd = !config.overlay.text.trim().is_empty() || config.overlay.clock != Clock::Off;
             let shown = config.overlay.show && has_osd;
             let label = if shown { tr("Hide overlay") } else { tr("Show overlay") };
@@ -510,7 +512,7 @@ impl App {
         });
         // A phone app is always full screen and is left with the system's keys.
         if !platform::TOUCH {
-            ui.menu_button(tr("Window"), |ui| {
+            ui.menu_button(row(icons::APP_WINDOW, tr("Window")), |ui| {
                 let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
                 let label = if fullscreen { tr("Leave full screen") } else { tr("Full screen") };
                 if ui.add(menu_item(label, "F11")).clicked() {
@@ -522,13 +524,13 @@ impl App {
             });
         }
         let label = if config.show_stats { tr("Hide statistics") } else { tr("Show statistics") };
-        if ui.add(menu_item(label, "I")).clicked() {
+        if ui.add(menu_item(row(icons::CHART_BAR, label), "I")).clicked() {
             let show = !config.show_stats;
             self.engine.configure(|c| c.show_stats = show);
             ui.close();
         }
 
-        ui.menu_button(tr("Language"), |ui| {
+        ui.menu_button((icons::icon(icons::TRANSLATE).color(icons::VIOLET), tr("Language")), |ui| {
             for (lang, name) in [(Lang::Uk, "Українська"), (Lang::En, "English")] {
                 if ui.radio(i18n::current() == lang, name).clicked() {
                     i18n::set(lang);
@@ -540,7 +542,7 @@ impl App {
 
         if !platform::TOUCH {
             ui.separator();
-            if ui.button(tr("Quit")).clicked() {
+            if ui.button(row(icons::SIGN_OUT, tr("Quit"))).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -1248,8 +1250,13 @@ fn dialog_place(ctx: &egui::Context) -> (Align2, Vec2, f32) {
     }
 }
 
+/// A main menu row's label with its icon in front.
+fn row(glyph: char, label: &str) -> (egui::RichText, &str) {
+    (icons::icon(glyph), label)
+}
+
 /// A menu row; the key that does the same is shown where there is a keyboard.
-fn menu_item<'a>(label: &'a str, key: &'a str) -> egui::Button<'a> {
+fn menu_item<'a>(label: impl egui::IntoAtoms<'a>, key: &'a str) -> egui::Button<'a> {
     let button = egui::Button::new(label);
     if platform::TOUCH { button } else { button.shortcut_text(key) }
 }

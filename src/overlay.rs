@@ -40,6 +40,7 @@ pub fn install_font(ctx: &egui::Context) {
     let mut chain = vec![FAMILY.to_owned()];
     chain.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(FAMILY.into()), chain);
+    crate::icons::add_font(&mut fonts);
     ctx.set_fonts(fonts);
 }
 

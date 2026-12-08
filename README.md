@@ -224,10 +224,13 @@ any later version: see `LICENSE`.
 - The Windows zip carries an `ffmpeg.exe` built with x264 and the NVENC and AMF headers (MIT)
   by `tools/ffmpeg-windows.sh`, from the same ffmpeg and x264 sources.
 
-## Font
+## Fonts
 
 The overlay uses Fira Sans ExtraBold 4.301, built into the app. It is licensed under the SIL
 Open Font License 1.1: `assets/fonts/OFL.txt`.
+
+The menu's icons are from Phosphor Icons 2.1 (regular), MIT licence
+(`assets/fonts/Phosphor-LICENSE.txt`), cut down to the icons used by `tools/menu-icons.sh`.
 
 ## Limits
 

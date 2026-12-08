@@ -13,6 +13,7 @@ mod engine;
 mod feed;
 mod ffmpeg;
 mod i18n;
+mod icons;
 #[cfg(feature = "lab")]
 pub mod lab;
 mod look;
