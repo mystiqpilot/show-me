@@ -58,8 +58,9 @@ v4l = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }
-# Reading the saved PATH from the registry, to find an ffmpeg installed after start.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+# Reading the saved PATH from the registry, to find an ffmpeg installed after start;
+# the system language for the interface.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
@@ -76,3 +77,7 @@ cc = "1"
 [profile.release]
 # Smaller files to ship; the app is not debugged from release builds.
 strip = true
+
+[patch.crates-io]
+# A read that loops for ever once the camera is unplugged: third_party/nokhwa-bindings-windows/VENDORED.md.
+nokhwa-bindings-windows = { path = "third_party/nokhwa-bindings-windows" }

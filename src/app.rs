@@ -7,18 +7,24 @@ use std::time::{Duration, Instant};
 
 #[cfg(not(target_os = "android"))]
 use crossbeam_channel::Receiver;
-use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, TextureOptions, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureOptions, Vec2, pos2, vec2};
 
 use crate::config::{Aspect, AutoRecord, Clock, Config, Corner, Overlay, Quality};
 use crate::effect::Effect;
 use crate::engine::{Cmd, Engine, Status, StreamState, VideoFrame};
+use crate::feed::FREEZE_AFTER;
+use crate::i18n::{self, Lang, tr};
+use crate::osd;
 use crate::look::{Look, Palette};
 use crate::overlay;
 use crate::platform::{self, PromptState};
+use crate::titlebar::{self, StreamMark, clock};
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
 const RED: Color32 = Color32::from_rgb(235, 60, 50);
+const AMBER: Color32 = Color32::from_rgb(255, 176, 46);
+const LIVE_GREEN: Color32 = Color32::from_rgb(120, 230, 120);
 
 /// Bitrates offered in the menu, kbit/s; 1500 is the default (the stream lab's
 /// pick for links that slow down), others go through the dialog.
@@ -41,11 +47,32 @@ enum PromptTarget {
 /// What a text field wants asked: target, dialog title, current value, hidden.
 type Ask = Option<(PromptTarget, &'static str, String, bool)>;
 
+/// What the desktop window was last told, so that commands go out only on change.
+#[cfg(not(target_os = "android"))]
+struct WindowState {
+    title: String,
+    icon: Option<(bool, StreamMark)>,
+    icons: Option<titlebar::Icons>,
+    /// Wayland lets an app change neither its icon nor its window level:
+    /// the title then carries a red dot, and "Always on top" is not offered.
+    wayland: bool,
+    frameless: bool,
+    on_top: bool,
+    /// A press on a frameless window's edge started a resize; no drag
+    /// until the button is up again.
+    resizing: bool,
+}
+
 pub struct App {
     engine: Engine,
     texture: Option<egui::TextureHandle>,
     picture_size: [usize; 2],
+    /// A picture is there to show: the newest, or the last one, frozen.
     have_picture: bool,
+    /// When the newest picture came; much later, the picture is frozen.
+    last_picture_at: Instant,
+    #[cfg(not(target_os = "android"))]
+    window: WindowState,
     /// The custom shader on the window's GPU, and the shader generation it
     /// could not be built for (not tried again).
     effect: Option<Effect>,
@@ -71,11 +98,28 @@ pub struct App {
 
 impl App {
     pub fn new(engine: Engine) -> Self {
+        #[cfg(not(target_os = "android"))]
+        let window = {
+            let config = engine.shared.config.lock().unwrap();
+            WindowState {
+                title: titlebar::app_name(),
+                icon: None,
+                icons: titlebar::Icons::new(include_bytes!("../assets/icon/show-me-256.png")),
+                wayland: cfg!(target_os = "linux")
+                    && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()),
+                frameless: config.frameless,
+                on_top: config.always_on_top,
+                resizing: false,
+            }
+        };
         App {
             engine,
             texture: None,
             picture_size: [0, 0],
             have_picture: false,
+            last_picture_at: Instant::now(),
+            #[cfg(not(target_os = "android"))]
+            window,
             effect: None,
             effect_failed: None,
             effect_texture: None,
@@ -93,6 +137,7 @@ impl App {
 
     fn take_new_picture(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
         let Some(frame) = self.engine.shared.picture.lock().unwrap().take() else { return };
+        self.last_picture_at = Instant::now();
         let latency = frame.ts.elapsed().as_secs_f32() * 1000.0;
         self.latency_ms =
             if self.latency_ms == 0.0 { latency } else { self.latency_ms * 0.9 + latency * 0.1 };
@@ -221,6 +266,10 @@ impl App {
             let palette = config.look.palette.next();
             self.engine.configure(|c| c.look.palette = palette);
         }
+        if pressed(Key::B) && !platform::TOUCH {
+            let frameless = !config.frameless;
+            self.engine.configure(|c| c.frameless = frameless);
+        }
     }
 
     fn dialog_open(&self) -> bool {
@@ -250,24 +299,24 @@ impl App {
         let recording = status.recording.is_some();
         let can_record = status.ffmpeg_found && (status.device.is_some() || recording);
 
-        let label = if recording { "Stop recording" } else { "Record" };
+        let label = if recording { tr("Stop recording") } else { tr("Record") };
         if ui.add_enabled(can_record, menu_item(label, "R")).clicked() {
             self.engine.send(Cmd::ToggleRecord);
             ui.close();
         }
-        if ui.add_enabled(recording, menu_item("Split now", "S")).clicked() {
+        if ui.add_enabled(recording, menu_item(tr("Split now"), "S")).clicked() {
             self.engine.send(Cmd::Split);
             ui.close();
         }
         if !status.ffmpeg_found {
-            ui.weak("ffmpeg not found: no recording");
+            ui.weak(tr("ffmpeg not found: no recording"));
         }
 
-        ui.menu_button("Auto record", |ui| {
+        ui.menu_button(tr("Auto record"), |ui| {
             let choices = [
-                (AutoRecord::Off, "Off"),
-                (AutoRecord::Connect, "While the device is connected"),
-                (AutoRecord::Signal, "One file per flight (by signal)"),
+                (AutoRecord::Off, tr("Off")),
+                (AutoRecord::Connect, tr("While the device is connected")),
+                (AutoRecord::Signal, tr("One file per flight (by signal)")),
             ];
             for (value, text) in choices {
                 if ui.radio(config.auto_record == value, text).clicked() {
@@ -276,18 +325,18 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Split every", |ui| {
+        ui.menu_button(tr("Split every"), |ui| {
             for minutes in [0u32, 1, 2, 3, 5, 10, 15, 30] {
-                let text = if minutes == 0 { "Off".to_owned() } else { format!("{minutes} min") };
+                let text = if minutes == 0 { tr("Off").to_owned() } else { tr("{n} min").replace("{n}", &minutes.to_string()) };
                 if ui.radio(config.split_minutes == minutes, text).clicked() {
                     self.engine.configure(|c| c.split_minutes = minutes);
                     ui.close();
                 }
             }
         });
-        ui.menu_button("Quality", |ui| {
+        ui.menu_button(tr("Quality"), |ui| {
             let choices =
-                [(Quality::H264, "Compact (H.264)"), (Quality::Original, "Original (MJPEG, large files)")];
+                [(Quality::H264, tr("Compact (H.264)")), (Quality::Original, tr("Original (MJPEG, large files)"))];
             for (value, text) in choices {
                 if ui.radio(config.quality == value, text).clicked() {
                     self.engine.configure(|c| c.quality = value);
@@ -297,8 +346,8 @@ impl App {
         });
         // No sound on a phone yet: the bundled ffmpeg has no audio input there.
         #[cfg(not(target_os = "android"))]
-        ui.menu_button("Sound", |ui| {
-            if ui.radio(config.audio.is_empty(), "None").clicked() {
+        ui.menu_button(tr("Sound"), |ui| {
+            if ui.radio(config.audio.is_empty(), tr("None")).clicked() {
                 self.engine.configure(|c| c.audio.clear());
                 ui.close();
             }
@@ -312,11 +361,11 @@ impl App {
         });
         #[cfg(not(target_os = "android"))]
         {
-            if ui.button("Recordings folder…").clicked() {
+            if ui.button(tr("Recordings folder…")).clicked() {
                 self.pick_folder(ui.ctx(), config);
                 ui.close();
             }
-            if ui.button("Open recordings folder").clicked() {
+            if ui.button(tr("Open recordings folder")).clicked() {
                 let dir = config.record_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = open::that_detached(&dir);
@@ -324,17 +373,17 @@ impl App {
             }
         }
         #[cfg(target_os = "android")]
-        ui.weak(format!("Saved to {}", config.record_dir().display()));
+        ui.weak(tr("Saved to {path}").replace("{path}", &config.record_dir().display().to_string()));
 
         ui.separator();
         let streaming = status.stream != StreamState::Off;
-        let label = if streaming { "Stop streaming" } else { "Start streaming" };
+        let label = if streaming { tr("Stop streaming") } else { tr("Start streaming") };
         if ui.add_enabled(status.ffmpeg_found, egui::Button::new(label)).clicked() {
             self.engine.send(Cmd::ToggleStream);
             ui.close();
         }
-        ui.menu_button("Stream settings", |ui| {
-            if ui.button("Server and key…").clicked() {
+        ui.menu_button(tr("Stream settings"), |ui| {
+            if ui.button(tr("Server and key…")).clicked() {
                 self.stream_dialog = Some(StreamDraft {
                     url: config.stream_url.clone(),
                     key: config.stream_key.clone(),
@@ -343,25 +392,25 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            ui.weak("Bitrate");
+            ui.weak(tr("Bitrate"));
             let mut rates = BITRATES.to_vec();
             if !rates.contains(&config.stream_kbps) {
                 rates.push(config.stream_kbps);
                 rates.sort_unstable();
             }
             for kbps in rates {
-                if ui.radio(config.stream_kbps == kbps, format!("{kbps} kbit/s")).clicked() {
+                if ui.radio(config.stream_kbps == kbps, tr("{n} kbit/s").replace("{n}", &kbps.to_string())).clicked() {
                     self.engine.configure(|c| c.stream_kbps = kbps);
                     ui.close();
                 }
             }
-            ui.weak("Lower keeps the picture moving\non a weak link. A running stream\nreconnects at the new rate.");
+            ui.weak(tr("Lower keeps the picture moving\non a weak link. A running stream\nreconnects at the new rate."));
         });
 
         ui.separator();
-        ui.menu_button("Device", |ui| {
+        ui.menu_button(tr("Device"), |ui| {
             if status.devices.is_empty() {
-                ui.weak("No video device found");
+                ui.weak(tr("No video device found"));
             }
             let current = status.device.as_ref().map(|d| d.name.as_str());
             for device in &status.devices {
@@ -377,8 +426,8 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Format", |ui| {
-            if ui.radio(config.mode.is_empty(), "Auto").clicked() {
+        ui.menu_button(tr("Format"), |ui| {
+            if ui.radio(config.mode.is_empty(), tr("Auto")).clicked() {
                 self.engine.configure(|c| c.mode.clear());
                 ui.close();
             }
@@ -393,8 +442,8 @@ impl App {
                 }
             });
         });
-        ui.menu_button("Aspect", |ui| {
-            let choices = [(Aspect::Auto, "Auto"), (Aspect::FourThree, "4:3"), (Aspect::SixteenNine, "16:9")];
+        ui.menu_button(tr("Aspect"), |ui| {
+            let choices = [(Aspect::Auto, tr("Auto")), (Aspect::FourThree, "4:3"), (Aspect::SixteenNine, "16:9")];
             for (value, text) in choices {
                 if ui.radio(config.aspect == value, text).clicked() {
                     self.engine.configure(|c| c.aspect = value);
@@ -402,14 +451,14 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Picture", |ui| {
-            if ui.button("Brightness and contrast…").clicked() {
+        ui.menu_button(tr("Picture"), |ui| {
+            if ui.button(tr("Brightness and contrast…")).clicked() {
                 self.picture_dialog = true;
                 ui.close();
             }
-            ui.menu_button("Thermal palette", |ui| {
+            ui.menu_button(tr("Thermal palette"), |ui| {
                 for palette in Palette::ALL {
-                    let label = if palette == Palette::Off { "Off" } else { palette.label() };
+                    let label = palette_name(palette);
                     let button = egui::Button::selectable(config.look.palette == palette, label);
                     let button = if platform::TOUCH { button } else { button.shortcut_text("T") };
                     if ui.add(button).clicked() {
@@ -418,8 +467,8 @@ impl App {
                     }
                 }
             });
-            ui.menu_button("Shader", |ui| {
-                if ui.radio(config.shader.is_empty(), "None").clicked() {
+            ui.menu_button(tr("Shader"), |ui| {
+                if ui.radio(config.shader.is_empty(), tr("None")).clicked() {
                     self.engine.configure(|c| c.shader.clear());
                     ui.close();
                 }
@@ -435,7 +484,7 @@ impl App {
                 #[cfg(not(target_os = "android"))]
                 {
                     ui.separator();
-                    if ui.button("Open shaders folder").clicked() {
+                    if ui.button(tr("Open shaders folder")).clicked() {
                         if let Some(dir) = crate::shader::dir() {
                             let _ = std::fs::create_dir_all(&dir);
                             let _ = open::that_detached(&dir);
@@ -445,36 +494,53 @@ impl App {
                 }
             });
         });
-        let has_osd = !config.overlay.text.trim().is_empty() || config.overlay.clock != Clock::Off;
-        let shown = config.overlay.show && has_osd;
-        let label = if shown { "Hide overlay" } else { "Show overlay" };
-        if ui.add(menu_item(label, "O")).clicked() {
-            self.toggle_overlay(config);
-            ui.close();
-        }
-        if ui.button("Overlay settings…").clicked() {
-            self.overlay_dialog = Some(config.overlay.clone());
-            ui.close();
-        }
-        // A phone app is always full screen and is left with the system's keys.
-        if !platform::TOUCH {
-            let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-            let label = if fullscreen { "Leave full screen" } else { "Full screen" };
-            if ui.add(menu_item(label, "F11")).clicked() {
-                Self::toggle_fullscreen(ui.ctx());
+        // Submenus keep the menu short enough for a small window.
+        ui.menu_button(tr("Overlay"), |ui| {
+            let has_osd = !config.overlay.text.trim().is_empty() || config.overlay.clock != Clock::Off;
+            let shown = config.overlay.show && has_osd;
+            let label = if shown { tr("Hide overlay") } else { tr("Show overlay") };
+            if ui.add(menu_item(label, "O")).clicked() {
+                self.toggle_overlay(config);
                 ui.close();
             }
+            if ui.button(tr("Overlay settings…")).clicked() {
+                self.overlay_dialog = Some(config.overlay.clone());
+                ui.close();
+            }
+        });
+        // A phone app is always full screen and is left with the system's keys.
+        if !platform::TOUCH {
+            ui.menu_button(tr("Window"), |ui| {
+                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                let label = if fullscreen { tr("Leave full screen") } else { tr("Full screen") };
+                if ui.add(menu_item(label, "F11")).clicked() {
+                    Self::toggle_fullscreen(ui.ctx());
+                    ui.close();
+                }
+                #[cfg(not(target_os = "android"))]
+                self.window_menu(ui, config, fullscreen);
+            });
         }
-        let label = if config.show_stats { "Hide statistics" } else { "Show statistics" };
+        let label = if config.show_stats { tr("Hide statistics") } else { tr("Show statistics") };
         if ui.add(menu_item(label, "I")).clicked() {
             let show = !config.show_stats;
             self.engine.configure(|c| c.show_stats = show);
             ui.close();
         }
 
+        ui.menu_button(tr("Language"), |ui| {
+            for (lang, name) in [(Lang::Uk, "Українська"), (Lang::En, "English")] {
+                if ui.radio(i18n::current() == lang, name).clicked() {
+                    i18n::set(lang);
+                    self.engine.configure(|c| c.language = lang.setting().into());
+                    ui.close();
+                }
+            }
+        });
+
         if !platform::TOUCH {
             ui.separator();
-            if ui.button("Quit").clicked() {
+            if ui.button(tr("Quit")).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -553,26 +619,26 @@ impl App {
         let mut close = false;
         let mut ask: Ask = None;
         let (anchor, offset, _) = dialog_place(ctx);
-        egui::Window::new("Stream settings")
+        egui::Window::new(tr("Stream settings"))
             .title_bar(!platform::TOUCH)
             .collapsible(false)
             .resizable(false)
             .anchor(anchor, offset)
             .show(ctx, |ui| {
                 egui::Grid::new("stream-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label("Server");
+                    ui.label(tr("Server"));
                     if text_field(ui, &mut draft.url, "rtmps://a.rtmps.youtube.com/live2", false, 340.0) {
-                        ask = Some((PromptTarget::StreamUrl, "Server", draft.url.clone(), false));
+                        ask = Some((PromptTarget::StreamUrl, tr("Server"), draft.url.clone(), false));
                     }
                     ui.end_row();
-                    ui.label("Stream key");
+                    ui.label(tr("Stream key"));
                     if text_field(ui, &mut draft.key, "", true, 340.0) {
-                        ask = Some((PromptTarget::StreamKey, "Stream key", draft.key.clone(), true));
+                        ask = Some((PromptTarget::StreamKey, tr("Stream key"), draft.key.clone(), true));
                     }
                     ui.end_row();
-                    ui.label("Bitrate");
+                    ui.label(tr("Bitrate"));
                     ui.add(
-                        egui::DragValue::new(&mut draft.kbps).range(500..=20_000).speed(50).suffix(" kbit/s"),
+                        egui::DragValue::new(&mut draft.kbps).range(500..=20_000).speed(50).suffix(tr(" kbit/s")),
                     );
                     ui.end_row();
                 });
@@ -583,8 +649,8 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").clicked();
-                    close = ui.button("Cancel").clicked();
+                    save = ui.button(tr("Save")).clicked();
+                    close = ui.button(tr("Cancel")).clicked();
                 });
             });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -615,7 +681,7 @@ impl App {
         let mut done = false;
         let mut ask: Ask = None;
         let (anchor, offset, room) = dialog_place(ctx);
-        egui::Window::new("Overlay")
+        egui::Window::new(tr("Overlay"))
             .title_bar(!platform::TOUCH)
             .collapsible(false)
             .resizable(false)
@@ -624,16 +690,16 @@ impl App {
                 // The fields scroll where the screen is lower than they are;
                 // the buttons under them always stay in reach.
                 egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
-                    ui.checkbox(&mut draft.show, "Show on screen");
-                    ui.checkbox(&mut draft.in_stream, "Show in the stream");
+                    ui.checkbox(&mut draft.show, tr("Show on screen"));
+                    ui.checkbox(&mut draft.in_stream, tr("Show in the stream"));
                     ui.add_space(4.0);
                     egui::Grid::new("overlay-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                        ui.label("Text");
-                        if text_field(ui, &mut draft.text, "Callsign", false, 260.0) {
-                            ask = Some((PromptTarget::OverlayText, "Callsign", draft.text.clone(), false));
+                        ui.label(tr("Text"));
+                        if text_field(ui, &mut draft.text, tr("Callsign"), false, 260.0) {
+                            ask = Some((PromptTarget::OverlayText, tr("Callsign"), draft.text.clone(), false));
                         }
                         ui.end_row();
-                        ui.label("Corner");
+                        ui.label(tr("Corner"));
                         egui::ComboBox::from_id_salt("overlay-corner")
                             .selected_text(draft.position.label())
                             .show_ui(ui, |ui| {
@@ -642,7 +708,7 @@ impl App {
                                 }
                             });
                         ui.end_row();
-                        ui.label("Clock");
+                        ui.label(tr("Clock"));
                         ui.horizontal(|ui| {
                             egui::ComboBox::from_id_salt("overlay-clock")
                                 .selected_text(draft.clock.label())
@@ -662,41 +728,41 @@ impl App {
                             });
                         });
                         ui.end_row();
-                        ui.label("Size");
+                        ui.label(tr("Size"));
                         ui.add(egui::Slider::new(&mut draft.size, 3.0..=25.0).fixed_decimals(1).suffix(" %"));
                         ui.end_row();
-                        ui.label("Background opacity");
+                        ui.label(tr("Background opacity"));
                         ui.add(
                             egui::Slider::new(&mut draft.opacity, 0.0..=100.0).fixed_decimals(1).suffix(" %"),
                         );
                         ui.end_row();
-                        ui.label("Corner rounding");
+                        ui.label(tr("Corner rounding"));
                         ui.add(egui::Slider::new(&mut draft.radius, 0.0..=114.0).step_by(1.0).suffix(" px"));
                         ui.end_row();
-                        ui.label("Border width");
+                        ui.label(tr("Border width"));
                         ui.add(egui::Slider::new(&mut draft.border, 0.0..=30.0).step_by(0.5).suffix(" px"));
                         ui.end_row();
-                        ui.label("Colours");
+                        ui.label(tr("Colours"));
                         ui.horizontal(|ui| {
-                            color_button(ui, &mut draft.text_color, "Text");
-                            color_button(ui, &mut draft.bg_color, "Background");
-                            color_button(ui, &mut draft.border_color, "Border");
+                            color_button(ui, &mut draft.text_color, tr("Text"));
+                            color_button(ui, &mut draft.bg_color, tr("Background"));
+                            color_button(ui, &mut draft.border_color, tr("Border"));
                         });
                         ui.end_row();
                     });
                     ui.add_space(6.0);
-                    ui.label("Recordings");
-                    ui.checkbox(&mut draft.subtitles, "Subtitle file next to each recording")
-                        .on_hover_text("Video players show it over the video and can switch it off.");
-                    ui.checkbox(&mut draft.in_recordings, "Burn into recordings")
-                        .on_hover_text("Recordings are then always re-encoded, also with Original quality.");
+                    ui.label(tr("Recordings"));
+                    ui.checkbox(&mut draft.subtitles, tr("Subtitle file next to each recording"))
+                        .on_hover_text(tr("Video players show it over the video and can switch it off."));
+                    ui.checkbox(&mut draft.in_recordings, tr("Burn into recordings"))
+                        .on_hover_text(tr("Recordings are then always re-encoded, also with Original quality."));
                     ui.add_space(4.0);
-                    ui.weak("The stream carries the OSD as the window shows it, brightness, contrast and palette too. Recordings keep the camera's picture.");
+                    ui.weak(tr("The stream carries the OSD as the window shows it, brightness, contrast and palette too. Recordings keep the camera's picture."));
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    done = ui.button("Done").clicked();
-                    if ui.button("Reset to defaults").clicked() {
+                    done = ui.button(tr("Done")).clicked();
+                    if ui.button(tr("Reset to defaults")).clicked() {
                         draft.reset_look();
                     }
                 });
@@ -725,26 +791,26 @@ impl App {
         let mut look = config.look;
         let mut done = false;
         let (anchor, offset, _) = dialog_place(ctx);
-        egui::Window::new("Picture")
+        egui::Window::new(tr("Picture"))
             .title_bar(!platform::TOUCH)
             .collapsible(false)
             .resizable(false)
             .anchor(anchor, offset)
             .show(ctx, |ui| {
                 egui::Grid::new("picture-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label("Brightness");
+                    ui.label(tr("Brightness"));
                     ui.add(egui::Slider::new(&mut look.brightness, -100.0..=100.0).step_by(1.0));
                     ui.end_row();
-                    ui.label("Contrast");
+                    ui.label(tr("Contrast"));
                     ui.add(egui::Slider::new(&mut look.contrast, -100.0..=100.0).step_by(1.0));
                     ui.end_row();
                 });
                 ui.add_space(4.0);
-                ui.weak("Window and stream; recordings keep the camera's picture.");
+                ui.weak(tr("Window and stream; recordings keep the camera's picture."));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    done = ui.button("Done").clicked();
-                    if ui.button("Reset").clicked() {
+                    done = ui.button(tr("Done")).clicked();
+                    if ui.button(tr("Reset")).clicked() {
                         look = Look { palette: look.palette, ..Look::default() };
                     }
                 });
@@ -758,15 +824,21 @@ impl App {
         }
     }
 
-    /// The app's own tags. `badge` is the area of the user's badge, which
-    /// they step aside for.
+    /// The app's own tags. `badges` are the areas of the user's badges,
+    /// which they step aside for. On a desktop recording and streaming show
+    /// in the title bar, so the picture carries them only in full screen, as
+    /// a small corner mark; a phone has no title bar and keeps the tags.
+    /// `frozen` is how long the picture shown has not changed.
+    #[allow(clippy::too_many_arguments)]
     fn overlays(
         &self,
         painter: &egui::Painter,
         rect: Rect,
+        picture: Rect,
         badges: &[Rect],
         status: &Status,
         config: &Config,
+        frozen: Option<Duration>,
     ) {
         let margin = 12.0;
         let gap = 6.0;
@@ -781,37 +853,85 @@ impl App {
         // Next free line of the left column, under the REC tag if it is shown.
         let mut left_top = rect.min.y + margin;
 
-        if let Some(rec) = &status.recording {
-            let text = format!("REC {}", clock(rec.since.elapsed()));
-            let font = FontId::proportional(18.0);
-            let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
-            let size = galley.size() + vec2(38.0, 10.0);
-            let tag = Rect::from_min_size(rect.min + vec2(margin, margin), size);
-            let tag = tag.translate(vec2(0.0, below_badge(tag) - tag.min.y));
-            painter.rect_filled(tag, 5.0, Color32::from_black_alpha(160));
-            // The dot blinks once a second.
-            let lit = rec.since.elapsed().subsec_millis() < 600;
-            let dot = if lit { RED } else { RED.gamma_multiply(0.35) };
-            painter.circle_filled(pos2(tag.min.x + 15.0, tag.center().y), 6.5, dot);
-            painter.galley(tag.min + vec2(28.0, 5.0), galley, Color32::WHITE);
-            left_top = tag.max.y + 6.0;
+        let fullscreen = painter.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if cfg!(target_os = "android") {
+            if let Some(rec) = &status.recording {
+                let text = format!("REC {}", clock(rec.since.elapsed()));
+                let font = FontId::proportional(18.0);
+                let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+                let size = galley.size() + vec2(38.0, 10.0);
+                let tag = Rect::from_min_size(rect.min + vec2(margin, margin), size);
+                let tag = tag.translate(vec2(0.0, below_badge(tag) - tag.min.y));
+                painter.rect_filled(tag, 5.0, Color32::from_black_alpha(160));
+                // The dot blinks once a second.
+                let lit = rec.since.elapsed().subsec_millis() < 600;
+                let dot = if lit { RED } else { RED.gamma_multiply(0.35) };
+                painter.circle_filled(pos2(tag.min.x + 15.0, tag.center().y), 6.5, dot);
+                painter.galley(tag.min + vec2(28.0, 5.0), galley, Color32::WHITE);
+                left_top = tag.max.y + 6.0;
+            }
+
+            let stream_text = match &status.stream {
+                StreamState::Off => None,
+                StreamState::Retrying => Some((tr("RECONNECTING…").to_owned(), Color32::YELLOW)),
+                StreamState::On { since } if since.elapsed() < titlebar::CONNECTING_FOR => {
+                    Some((tr("CONNECTING…").to_owned(), Color32::YELLOW))
+                }
+                StreamState::On { since } => Some((format!("LIVE {}", clock(since.elapsed())), LIVE_GREEN)),
+            };
+            if let Some((text, color)) = stream_text {
+                let corner = pos2(rect.max.x - margin, rect.min.y + margin);
+                let space = Rect::from_min_max(corner - vec2(200.0, 0.0), corner + vec2(0.0, 32.0));
+                let at = pos2(corner.x, below_badge(space));
+                tag(painter, Align2::RIGHT_TOP, at, &text, color, 18.0);
+            }
+        } else if fullscreen {
+            // The title bar is hidden: a small dot (recording) and LIVE mark.
+            let mut right = rect.max.x - margin;
+            let top = rect.min.y + margin;
+            let space = Rect::from_min_max(pos2(right - 90.0, top), pos2(right, top + 20.0));
+            let y = below_badge(space) + 10.0;
+            if status.recording.is_some() || status.recording_waits {
+                let at = pos2(right - 8.0, y);
+                painter.circle_filled(at, 8.0, Color32::from_black_alpha(150));
+                if status.recording.is_some() {
+                    painter.circle_filled(at, 6.0, RED);
+                } else {
+                    painter.circle_stroke(at, 5.0, Stroke::new(1.5, Color32::GRAY));
+                }
+                right -= 24.0;
+            }
+            match StreamMark::of(&status.stream) {
+                StreamMark::Off => {}
+                StreamMark::Connecting => {
+                    tag(painter, Align2::RIGHT_CENTER, pos2(right, y), "LIVE", Color32::YELLOW, 13.0);
+                }
+                StreamMark::Live => {
+                    tag(painter, Align2::RIGHT_CENTER, pos2(right, y), "LIVE", LIVE_GREEN, 13.0);
+                }
+            }
         }
 
-        let stream_text = match &status.stream {
-            StreamState::Off => None,
-            StreamState::Retrying => Some(("RECONNECTING…".to_owned(), Color32::YELLOW)),
-            StreamState::On { since } if since.elapsed() < Duration::from_secs(3) => {
-                Some(("CONNECTING…".to_owned(), Color32::YELLOW))
+        if let Some(still) = frozen {
+            painter.rect_stroke(picture, 0.0, Stroke::new(3.0, AMBER), StrokeKind::Inside);
+            let mut lines = vec![(osd::frozen_text(still), AMBER, 18.0)];
+            let why = if status.device.is_some() {
+                tr("The device sends no pictures").to_owned()
+            } else {
+                status.message.clone()
+            };
+            if !why.is_empty() {
+                lines.push((why, Color32::from_gray(220), 15.0));
             }
-            StreamState::On { since } => {
-                Some((format!("LIVE {}", clock(since.elapsed())), Color32::from_rgb(120, 230, 120)))
+            if status.recording_waits {
+                lines.push((tr("The recording goes on in a new file when the device is back").to_owned(), Color32::from_gray(220), 15.0));
             }
-        };
-        if let Some((text, color)) = stream_text {
-            let corner = pos2(rect.max.x - margin, rect.min.y + margin);
-            let space = Rect::from_min_max(corner - vec2(200.0, 0.0), corner + vec2(0.0, 32.0));
-            let at = pos2(corner.x, below_badge(space));
-            tag(painter, Align2::RIGHT_TOP, at, &text, color, 18.0);
+            let space = Rect::from_center_size(pos2(picture.center().x, picture.min.y + 40.0), vec2(460.0, 60.0));
+            let mut y = below_badge(space).max(picture.min.y + margin);
+            for (text, color, size) in lines {
+                let drawn = tag(painter, Align2::CENTER_TOP, pos2(picture.center().x, y), &text, color, size);
+                y = drawn.max.y + 4.0;
+            }
         }
 
         let mut bottom = rect.max.y - margin;
@@ -838,7 +958,7 @@ impl App {
                 painter,
                 Align2::CENTER_BOTTOM,
                 at,
-                "No signal: waiting for a picture",
+                tr("No signal: waiting for a picture"),
                 Color32::LIGHT_GRAY,
                 15.0,
             );
@@ -879,6 +999,98 @@ impl App {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+impl App {
+    /// Recording and streaming in the window's title and icon; the frame
+    /// and window level as the settings say.
+    fn window_chrome(&mut self, ctx: &egui::Context, status: &Status, config: &Config) {
+        let w = &mut self.window;
+        let dot = if w.wayland { "🔴" } else { "●" };
+        let recording = status.recording.as_ref().map(|r| r.since.elapsed());
+        let title = titlebar::title(recording, status.recording_waits, &status.stream, dot);
+        if title != w.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            w.title = title;
+        }
+        let key = (status.recording.is_some(), StreamMark::of(&status.stream));
+        if w.icon != Some(key)
+            && let Some(icons) = w.icons.as_mut()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icons.get(key.0, key.1))));
+            w.icon = Some(key);
+        }
+        if config.frameless != w.frameless {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!config.frameless));
+            w.frameless = config.frameless;
+        }
+        if config.always_on_top != w.on_top && !w.wayland {
+            let level = if config.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            w.on_top = config.always_on_top;
+        }
+    }
+
+    /// A window without a frame is moved by dragging the picture and resized
+    /// at its edges, like a video player's.
+    fn frameless_input(&mut self, ctx: &egui::Context, response: &egui::Response, config: &Config) {
+        let (fullscreen, maximized, down, pressed, pos) = ctx.input(|i| {
+            (
+                i.viewport().fullscreen.unwrap_or(false),
+                i.viewport().maximized.unwrap_or(false),
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed(),
+                i.pointer.hover_pos(),
+            )
+        });
+        // A resize lasts until the button is let go, or until the next press:
+        // on Wayland the system takes the pointer for the resize, so the app
+        // may never see that button let go.
+        if !down || pressed {
+            self.window.resizing = false;
+        }
+        if !config.frameless || fullscreen || self.dialog_open() || ctx.any_popup_open() {
+            return;
+        }
+        let edge = pos.filter(|_| !maximized).and_then(|p| titlebar::resize_direction(ctx.content_rect(), p, 6.0));
+        if let Some(direction) = edge {
+            ctx.set_cursor_icon(titlebar::resize_cursor(direction));
+            if pressed {
+                log::debug!("window: resize by {direction:?}");
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+                self.window.resizing = true;
+            }
+        } else if response.drag_started_by(egui::PointerButton::Primary) && !self.window.resizing {
+            log::debug!("window: move");
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
+    fn window_menu(&mut self, ui: &mut egui::Ui, config: &Config, fullscreen: bool) {
+        let label = if config.frameless { tr("Show window frame") } else { tr("Hide window frame") };
+        if ui.add(menu_item(label, "B")).clicked() {
+            let frameless = !config.frameless;
+            self.engine.configure(|c| c.frameless = frameless);
+            ui.close();
+        }
+        if !self.window.wayland {
+            let mut on_top = config.always_on_top;
+            if ui.checkbox(&mut on_top, tr("Always on top")).clicked() {
+                self.engine.configure(|c| c.always_on_top = on_top);
+                ui.close();
+            }
+        }
+        // Takes the black bars away: the window's height follows the picture.
+        let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        let can_fit = self.have_picture && !fullscreen && !maximized;
+        if ui.add_enabled(can_fit, egui::Button::new(tr("Fit window to picture"))).clicked() {
+            let aspect = display_aspect(config.aspect, self.picture_size);
+            let width = ui.ctx().content_rect().width();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(width, (width / aspect).round())));
+            ui.close();
+        }
+    }
+}
+
 impl eframe::App for App {
     // eframe keeps the window's place, size and full-screen state between
     // runs (desktop builds have its "persistence" feature). Nothing else of
@@ -893,16 +1105,21 @@ impl eframe::App for App {
         let config = self.engine.shared.config.lock().unwrap().clone();
 
         self.take_new_picture(&ctx, frame);
-        if status.device.is_none() {
-            self.have_picture = false;
-        }
+        // Without new pictures (device pulled, stalled) the last one stays,
+        // marked as frozen.
+        let frame_time = if status.fps > 1.0 { Duration::from_secs_f32(3.0 / status.fps) } else { Duration::ZERO };
+        let still = self.last_picture_at.elapsed();
+        let frozen = (self.have_picture && (status.device.is_none() || still > FREEZE_AFTER.max(frame_time)))
+            .then_some(still);
+        #[cfg(not(target_os = "android"))]
+        self.window_chrome(&ctx, &status, &config);
         #[cfg(not(target_os = "android"))]
         self.poll_folder_pick();
         self.poll_prompt();
         self.shortcuts(&ctx, &config);
 
         let rect = ui.max_rect();
-        let response = ui.interact(rect, egui::Id::unique("video"), Sense::click());
+        let response = ui.interact(rect, egui::Id::unique("video"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
 
@@ -926,9 +1143,9 @@ impl eframe::App for App {
                 let text = if !status.message.is_empty() {
                     status.message.as_str()
                 } else if status.device.is_some() {
-                    "Starting the video…"
+                    tr("Starting the video…")
                 } else {
-                    "Looking for a video device…"
+                    tr("Looking for a video device…")
                 };
                 painter.text(
                     rect.center(),
@@ -940,7 +1157,7 @@ impl eframe::App for App {
                 painter.text(
                     rect.center() + vec2(0.0, 34.0),
                     Align2::CENTER_CENTER,
-                    if platform::TOUCH { "Touch and hold for the menu" } else { "Right-click for the menu" },
+                    if platform::TOUCH { tr("Touch and hold for the menu") } else { tr("Right-click for the menu") },
                     FontId::proportional(14.0),
                     Color32::from_gray(120),
                 );
@@ -949,7 +1166,9 @@ impl eframe::App for App {
         self.track_mouse(&ctx, picture);
         // The badge being edited is shown as it is typed.
         let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
-        self.overlays(&painter, rect, &badges, &status, &config);
+        self.overlays(&painter, rect, picture, &badges, &status, &config, frozen);
+        #[cfg(not(target_os = "android"))]
+        self.frameless_input(&ctx, &response, &config);
 
         if response.double_clicked() && !platform::TOUCH {
             Self::toggle_fullscreen(&ctx);
@@ -983,6 +1202,21 @@ impl eframe::App for App {
     }
 }
 
+/// A thermal palette's name in the interface language.
+fn palette_name(palette: Palette) -> &'static str {
+    match palette {
+        Palette::Off => tr("Off"),
+        Palette::WhiteHot => tr("White hot"),
+        Palette::BlackHot => tr("Black hot"),
+        Palette::Ironbow => tr("Ironbow"),
+        Palette::Rainbow => tr("Rainbow"),
+        Palette::RainbowHc => tr("Rainbow HC"),
+        Palette::Lava => tr("Lava"),
+        Palette::Arctic => tr("Arctic"),
+        Palette::Sepia => tr("Sepia"),
+    }
+}
+
 /// Width divided by height as the picture should be shown.
 fn display_aspect(aspect: Aspect, size: [usize; 2]) -> f32 {
     match aspect {
@@ -999,15 +1233,6 @@ fn display_aspect(aspect: Aspect, size: [usize; 2]) -> f32 {
                 16.0 / 9.0
             }
         }
-    }
-}
-
-fn clock(elapsed: Duration) -> String {
-    let s = elapsed.as_secs();
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{:02}:{:02}", s / 60, s % 60)
     }
 }
 
@@ -1075,11 +1300,5 @@ mod tests {
         assert_eq!(display_aspect(Aspect::Auto, [720, 480]), 4.0 / 3.0);
         assert_eq!(display_aspect(Aspect::Auto, [1280, 720]), 16.0 / 9.0);
         assert_eq!(display_aspect(Aspect::SixteenNine, [640, 480]), 16.0 / 9.0);
-    }
-
-    #[test]
-    fn clock_switches_to_hours() {
-        assert_eq!(clock(Duration::from_secs(75)), "01:15");
-        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
 }

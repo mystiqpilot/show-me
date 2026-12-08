@@ -10,6 +10,10 @@ pub const TOUCH: bool = cfg!(target_os = "android");
 
 /// Bigger controls and text for fingers.
 pub fn adapt_style(ctx: &egui::Context) {
+    // A popup's first frame is laid out in this size; egui's 400 px height
+    // would cut the menu short in a window that has room for all of it (the
+    // menu limits itself to the window).
+    ctx.all_styles_mut(|style| style.spacing.default_area_size.y = 4000.0);
     if !TOUCH {
         return;
     }

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 
 pub use crate::look::Look;
@@ -63,10 +64,10 @@ impl Corner {
 
     pub fn label(self) -> &'static str {
         match self {
-            Corner::TopLeft => "Top left",
-            Corner::TopRight => "Top right",
-            Corner::BottomLeft => "Bottom left",
-            Corner::BottomRight => "Bottom right",
+            Corner::TopLeft => tr("Top left"),
+            Corner::TopRight => tr("Top right"),
+            Corner::BottomLeft => tr("Bottom left"),
+            Corner::BottomRight => tr("Bottom right"),
         }
     }
 }
@@ -86,9 +87,9 @@ impl Clock {
 
     pub fn label(self) -> &'static str {
         match self {
-            Clock::Off => "Off",
-            Clock::Time => "Time",
-            Clock::DateTime => "Date and time",
+            Clock::Off => tr("Off"),
+            Clock::Time => tr("Time"),
+            Clock::DateTime => tr("Date and time"),
         }
     }
 
@@ -191,6 +192,13 @@ pub struct Config {
     pub stream_key: String,
     pub stream_kbps: u32,
     pub show_stats: bool,
+    /// Desktop window without the system's frame: dragged by the picture,
+    /// resized at its edges.
+    pub frameless: bool,
+    /// Desktop window kept above other windows (not on Wayland).
+    pub always_on_top: bool,
+    /// `auto` follows the system (Ukrainian for Ukrainian and Russian), or `uk`, `en`.
+    pub language: String,
     /// Seconds without a picture before a by-signal recording is closed.
     pub signal_grace_s: f32,
     /// `auto`, `x264`, `nvenc`, `qsv` or `amf`.
@@ -222,6 +230,9 @@ impl Default for Config {
             stream_key: String::new(),
             stream_kbps: 1500,
             show_stats: false,
+            frameless: false,
+            always_on_top: false,
+            language: "auto".into(),
             signal_grace_s: 5.0,
             encoder: "auto".into(),
             ffmpeg: String::new(),

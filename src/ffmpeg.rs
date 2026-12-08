@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
 use crate::capture::{PixFmt, RawFrame};
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoder {
@@ -641,11 +642,13 @@ fn command(program: &Path) -> Command {
 }
 
 /// What to tell the user when no ffmpeg was found.
-pub const MISSING: &str = if cfg!(windows) {
-    "ffmpeg not found: put ffmpeg.exe next to the app or install it (winget install ffmpeg)"
-} else {
-    "ffmpeg not found: install ffmpeg"
-};
+pub fn missing() -> &'static str {
+    if cfg!(windows) {
+        tr("ffmpeg not found: put ffmpeg.exe next to the app or install it (winget install ffmpeg)")
+    } else {
+        tr("ffmpeg not found: install ffmpeg")
+    }
+}
 
 /// Looks for ffmpeg: `SHOWME_FFMPEG`, the `ffmpeg` key of the settings file
 /// (a file or a folder), beside the app (also an unpacked ffmpeg archive

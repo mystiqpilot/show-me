@@ -18,6 +18,32 @@ right-click menu (on a phone: touch and hold).
 | Statistics (format, real frame rate, delay, signal measures) | `I` |
 | Show / hide the overlay on screen | `O` |
 | Next thermal palette | `T` |
+| Window frame off / on | `B` |
+| Move a window without frame | drag with the left button; its edges resize it |
+
+**The window says what is going on, the picture stays clean.** The title bar names the state
+first, then the app and its version: `● REC 01:15 · LIVE 00:30 — Show Me 0.2.0`. The window
+icon carries it too: its dot is grey while nothing records and turns red while recording, and
+its screen turns green while the stream is live (amber while it connects). On Linux with
+Wayland the system keeps the icon as it is, so the title shows a red 🔴 instead. In full
+screen a small red dot in the top right corner shows a recording, with `LIVE` next to it while
+streaming. On a phone the picture keeps its `REC` and `LIVE` tags.
+
+**Without frame**: *Window → Hide window frame* (`B`) leaves only the picture, as a video player's
+compact mode does. Drag it anywhere with the left button, resize it at its edges and corners;
+right-click still opens the menu, double-click still switches full screen. *Always on top*
+(same menu) keeps it over other windows (not on Wayland, which does not let apps ask for it). *Fit window
+to picture* takes the black bars away.
+
+**When the device goes away** (cable pulled, receiver restarted), the last picture stays on
+screen with an amber outline and *Picture frozen for N s*, and the app picks the device up again
+as soon as it is back. A stream keeps going with the frozen picture, marked by a thin amber
+frame and the same note, so viewers stay connected. A recording started by hand is closed as a
+complete file and goes on in a new file once the device is back (`R` while waiting cancels
+that); automatic recording follows its own rule.
+
+**Language**: Ukrainian or English, in the menu under *Language*. The first start follows the
+system: Ukrainian for Ukrainian and Russian systems, English otherwise.
 
 **Auto record** (menu):
 
@@ -149,6 +175,7 @@ The menu writes it; a few keys exist only here:
 | `encoder` | `"auto"` | `"x264"`, `"nvenc"`, `"qsv"` or `"amf"` forces one |
 | `ffmpeg` | `""` | the ffmpeg program or its folder, when it is not in a usual place |
 | `vsync` | `false` | `true` waits for the display refresh (no tearing, up to one refresh more delay) |
+| `language` | `"auto"` | `"uk"` or `"en"`; `"auto"` follows the system (also set by the menu) |
 
 The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `position`,
 `size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`, `clock`,
@@ -190,6 +217,8 @@ any later version: see `LICENSE`.
 
 - libuvc 0.0.7 (BSD) in `third_party/libuvc` and libusb (LGPL-2.1, built by the `libusb1-sys`
   crate) read the USB receiver on Android.
+- nokhwa-bindings-windows 0.4.6 (Apache-2.0) in `third_party/nokhwa-bindings-windows`, with
+  one change so that an unplugged camera ends the read instead of hanging it (`VENDORED.md`).
 - The Android APK carries an ffmpeg program built with x264 (GPL) and mbedTLS (Apache-2.0)
   by `android/ffmpeg/build.sh`.
 - The Windows zip carries an `ffmpeg.exe` built with x264 and the NVENC and AMF headers (MIT)

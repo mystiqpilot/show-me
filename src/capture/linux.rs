@@ -10,6 +10,7 @@ use v4l::frameinterval::FrameIntervalEnum;
 use v4l::framesize::FrameSizeEnum;
 use v4l::io::mmap::Stream as MmapStream;
 use v4l::io::traits::CaptureStream;
+use v4l::io::traits::Stream as _;
 use v4l::video::Capture;
 use v4l::video::capture::Parameters;
 use v4l::{Device, FourCC, Fraction};
@@ -106,9 +107,36 @@ fn modes(dev: &Device) -> Vec<Mode> {
 }
 
 pub struct Stream {
-    stream: MmapStream<'static>,
+    /// Taken out in `drop`, which may have to leave it unfreed.
+    stream: Option<MmapStream<'static>>,
     _dev: Device,
 }
+
+impl Drop for Stream {
+    /// The v4l crate panics while freeing a stream it cannot stop for any
+    /// reason but a vanished device (ENODEV), and a second panic while
+    /// unwinding would abort the app. So stop it here first: a stopped stream
+    /// is freed without faults, and one that cannot even be stopped is left
+    /// unfreed (a few buffers of a device that is gone or broken).
+    fn drop(&mut self) {
+        let Some(mut stream) = self.stream.take() else { return };
+        match stream.stop() {
+            Err(e) if e.raw_os_error() != Some(ENODEV) => {
+                log::warn!("the video stream cannot be stopped ({e}); leaving it");
+                std::mem::forget(stream);
+            }
+            _ => {
+                let freed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(stream)));
+                if freed.is_err() {
+                    log::warn!("freeing the video stream failed");
+                }
+            }
+        }
+    }
+}
+
+/// Linux's ENODEV: the device node has gone.
+const ENODEV: i32 = 19;
 
 impl Stream {
     pub fn open(id: &str, wanted_mode: &str) -> anyhow::Result<(Self, Vec<Mode>, Mode)> {
@@ -140,11 +168,12 @@ impl Stream {
         let mut stream = MmapStream::with_buffers(&dev, Type::VideoCapture, BUFFERS)
             .context("cannot start the video stream (is another program using the device?)")?;
         stream.set_timeout(POLL_TIMEOUT);
-        Ok((Stream { stream, _dev: dev }, modes, mode))
+        Ok((Stream { stream: Some(stream), _dev: dev }, modes, mode))
     }
 
     pub fn read(&mut self) -> Result<Vec<u8>, ReadError> {
-        match self.stream.next() {
+        let Some(stream) = self.stream.as_mut() else { return Err(ReadError::Lost("closed".into())) };
+        match stream.next() {
             Ok((buf, meta)) => {
                 let used = meta.bytesused as usize;
                 let len = if used == 0 || used > buf.len() { buf.len() } else { used };

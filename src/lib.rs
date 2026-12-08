@@ -12,6 +12,7 @@ mod effect;
 mod engine;
 mod feed;
 mod ffmpeg;
+mod i18n;
 #[cfg(feature = "lab")]
 pub mod lab;
 mod look;
@@ -21,6 +22,8 @@ mod platform;
 mod shader;
 mod signal;
 mod subtitles;
+#[cfg_attr(target_os = "android", allow(dead_code))]
+mod titlebar;
 
 use eframe::egui;
 use eframe::wgpu::PresentMode;
@@ -49,6 +52,7 @@ fn graphics(config: &Config) -> eframe::WgpuConfiguration {
 }
 
 fn create_app(cc: &eframe::CreationContext<'_>, config: Config) -> Box<dyn eframe::App> {
+    i18n::set(i18n::Lang::from_setting(&config.language));
     cc.egui_ctx.set_theme(egui::Theme::Dark);
     overlay::install_font(&cc.egui_ctx);
     platform::adapt_style(&cc.egui_ctx);
@@ -91,7 +95,13 @@ mod desktop {
             // and in the task bar. Wayland takes it from the desktop entry
             // named like the app id (assets/linux/show-me.desktop).
             viewport: egui::ViewportBuilder::default()
-                .with_title("Show Me")
+                .with_title(titlebar::app_name())
+                .with_decorations(!config.frameless)
+                .with_window_level(if config.always_on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                })
                 .with_app_id("show-me")
                 .with_icon(
                     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/show-me-256.png"))

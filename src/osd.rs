@@ -6,7 +6,9 @@
 //! over the converted frame block by block: only the few pixels under a
 //! badge are composited, the rest of the picture is never copied.
 
-use egui::{Pos2, Rect, vec2};
+use std::time::Duration;
+
+use egui::{Pos2, Rect, pos2, vec2};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -17,7 +19,60 @@ use yuv::{BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvS
 
 use crate::config::{Corner, Overlay};
 use crate::decode::Picture;
+use crate::i18n::tr;
 use crate::overlay::{self, Badge};
+
+/// "Picture frozen for 12 s": the window and a held stream say it alike.
+pub fn frozen_text(frozen: Duration) -> String {
+    let s = frozen.as_secs();
+    let time = if s < 60 {
+        tr("{n} s").replace("{n}", &s.to_string())
+    } else {
+        crate::titlebar::clock(frozen)
+    };
+    tr("Picture frozen for {time}").replace("{time}", &time)
+}
+
+/// The mark of a frozen picture in a held stream: a thin amber frame and a
+/// small note at the top, quiet enough not to alarm viewers.
+fn frozen_layers(width: usize, height: usize, text: &str) -> Vec<Layer> {
+    const AMBER: [u8; 3] = [255, 176, 46];
+    let (w, h) = (width as f32, height as f32);
+    let line = (h / 240.0).max(2.0).round();
+    let strip = |area: Rect| Badge {
+        area,
+        radius: 0.0,
+        border: 0.0,
+        fill: [AMBER[0], AMBER[1], AMBER[2], 190],
+        border_color: AMBER,
+        text_color: AMBER,
+        text_origin: Pos2::ZERO,
+    };
+    let mut badges = vec![
+        (strip(Rect::from_min_max(pos2(0.0, 0.0), pos2(w, line))), BezPath::new()),
+        (strip(Rect::from_min_max(pos2(0.0, h - line), pos2(w, h))), BezPath::new()),
+        (strip(Rect::from_min_max(pos2(0.0, line), pos2(line, h - line))), BezPath::new()),
+        (strip(Rect::from_min_max(pos2(w - line, line), pos2(w, h - line))), BezPath::new()),
+    ];
+    let px = (h * 0.032).max(12.0);
+    if let Some(shaped) = shape(text, px) {
+        let width = shape(&overlay::sizing_text(text), px).map_or(shaped.ink_width, |s| s.ink_width);
+        let size = vec2(width + px * 1.2, px * 1.6);
+        let area = Rect::from_center_size(pos2(w / 2.0, line + px * 0.6 + size.y / 2.0), size);
+        let origin = pos2(area.center().x - shaped.ink_left - shaped.ink_width / 2.0, area.center().y + px * 0.35);
+        let note = Badge {
+            area,
+            radius: size.y / 2.0,
+            border: 0.0,
+            fill: [0, 0, 0, 140],
+            border_color: AMBER,
+            text_color: [255, 206, 120],
+            text_origin: origin,
+        };
+        badges.push((note, shaped.path));
+    }
+    badges.iter().filter_map(|(badge, path)| render(badge, path, width, height)).collect()
+}
 
 /// A text set in the badge font: its outline with the baseline starting at
 /// (0, 0), y downwards, in pixels.
@@ -204,14 +259,21 @@ fn composite(layer: &Layer, dst: &mut [[u8; 4]], dst_width: usize, dst_x: usize,
 /// (the clock: once a second).
 #[derive(Default)]
 pub struct Painter {
-    key: Option<(usize, usize, Overlay, Vec<(String, Corner)>)>,
+    key: Option<(usize, usize, Overlay, Vec<(String, Corner)>, Option<String>)>,
     layers: Vec<Layer>,
 }
 
 impl Painter {
-    fn update(&mut self, width: usize, height: usize, overlay: &Overlay, now: chrono::NaiveDateTime) {
+    fn update(
+        &mut self,
+        width: usize,
+        height: usize,
+        overlay: &Overlay,
+        now: chrono::NaiveDateTime,
+        frozen: Option<Duration>,
+    ) {
         let items = if overlay.show { overlay::items(overlay, now) } else { Vec::new() };
-        let key = (width, height, overlay.clone(), items);
+        let key = (width, height, overlay.clone(), items, frozen.map(frozen_text));
         if self.key.as_ref() == Some(&key) {
             return;
         }
@@ -219,14 +281,24 @@ impl Painter {
             .iter()
             .filter_map(|(badge, shaped)| render(badge, &shaped.path, width, height))
             .collect();
+        if let Some(text) = &key.4 {
+            self.layers.extend(frozen_layers(width, height, text));
+        }
         self.key = Some(key);
     }
 
     /// The picture with the OSD (if `overlay.show`) as an NV12 frame of even
     /// size: the last column or row of an odd-sized picture is left out.
-    pub fn nv12(&mut self, picture: &Picture, overlay: &Overlay, now: chrono::NaiveDateTime) -> (u32, u32, Vec<u8>) {
+    /// `frozen` (how long the picture has not changed) adds the frozen mark.
+    pub fn nv12(
+        &mut self,
+        picture: &Picture,
+        overlay: &Overlay,
+        now: chrono::NaiveDateTime,
+        frozen: Option<Duration>,
+    ) -> (u32, u32, Vec<u8>) {
         let (w, h) = (picture.width & !1, picture.height & !1);
-        self.update(w, h, overlay, now);
+        self.update(w, h, overlay, now, frozen);
         let mut out = vec![0u8; w * h * 3 / 2];
         let src: &[u8] = bytemuck::cast_slice(&picture.pixels);
         let matrix = matrix_for(h);
@@ -379,7 +451,7 @@ mod tests {
     fn plain_grey_converts_to_its_nv12_levels() {
         let mut painter = Painter::default();
         let off = Overlay { show: false, ..overlay() };
-        let (w, h, data) = painter.nv12(&picture(65, 41, Color32::from_gray(128)), &off, now());
+        let (w, h, data) = painter.nv12(&picture(65, 41, Color32::from_gray(128)), &off, now(), None);
         assert_eq!((w, h), (64, 40));
         assert_eq!(data.len(), 64 * 40 * 3 / 2);
         // Limited range: grey 128 is about 126 in luma, chroma stays neutral.
@@ -390,7 +462,7 @@ mod tests {
     #[test]
     fn the_badge_lands_in_its_corner_in_its_colours() {
         let mut painter = Painter::default();
-        let (w, h, data) = painter.nv12(&picture(1280, 720, Color32::from_gray(128)), &overlay(), now());
+        let (w, h, data) = painter.nv12(&picture(1280, 720, Color32::from_gray(128)), &overlay(), now(), None);
         let (w, h) = (w as usize, h as usize);
         let k = overlay::scale(720.0, &overlay()).unwrap();
         let badge = &layout(w, h, &overlay(), &overlay::items(&overlay(), now()))[0].0;
@@ -407,6 +479,29 @@ mod tests {
         // Inside, the semi-transparent black background darkens the grey.
         let inside = y_at(badge.area.min.x as usize + 12, badge.area.min.y as usize + 12);
         assert!(inside < 80, "{inside}");
+    }
+
+    #[test]
+    fn a_held_frame_gets_an_amber_outline_and_a_note() {
+        assert_eq!(frozen_text(Duration::from_millis(4600)), "Picture frozen for 4 s");
+        assert_eq!(frozen_text(Duration::from_secs(75)), "Picture frozen for 01:15");
+        let mut painter = Painter::default();
+        let off = Overlay { show: false, ..overlay() };
+        let grey = picture(1280, 720, Color32::from_gray(128));
+        let (w, h, plain) = painter.nv12(&grey, &off, now(), None);
+        let (_, _, held) = painter.nv12(&grey, &off, now(), Some(Duration::from_secs(4)));
+        let (w, h) = (w as usize, h as usize);
+        let luma = |d: &[u8], x: usize, y: usize| d[y * w + x];
+        let cb = |d: &[u8], x: usize, y: usize| d[w * h + (y / 2) * w + (x & !1)];
+        // Amber on all four edges: brighter, and Cb well below neutral.
+        for (x, y) in [(w / 3, 0), (w / 3, h - 1), (0, h / 2), (w - 1, h / 2)] {
+            assert!(luma(&held, x, y) > luma(&plain, x, y) + 20, "luma at {x},{y}");
+            assert!(cb(&held, x, y) < 100, "Cb at {x},{y}: {}", cb(&held, x, y));
+        }
+        // The middle keeps the picture; the note darkens the top centre.
+        assert_eq!(luma(&held, w / 3, h / 2), luma(&plain, w / 3, h / 2));
+        let darker = (w / 2 - 60..w / 2 + 60).any(|x| luma(&held, x, 34) + 30 < luma(&plain, x, 34));
+        assert!(darker, "no note at the top");
     }
 
     #[test]

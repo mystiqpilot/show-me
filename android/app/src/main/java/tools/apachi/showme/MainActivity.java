@@ -28,6 +28,7 @@ import android.widget.EditText;
 import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -96,6 +97,8 @@ public class MainActivity extends NativeActivity {
         setenv("SHOWME_RECORD_DIR", recordDir().getPath());
         setenv("TMPDIR", getCacheDir().getPath());
         setenv("HOME", getFilesDir().getPath());
+        // The interface is Ukrainian on Ukrainian and Russian phones.
+        setenv("SHOWME_LOCALE", Locale.getDefault().toLanguageTag());
         // Test hooks: am start -n tools.apachi.showme/.MainActivity --es SHOWME_TEST_SOURCE pattern
         // Any app can start this activity, so launch parameters may only switch on the test
         // picture and logging: never a folder, the settings file or the program to run.

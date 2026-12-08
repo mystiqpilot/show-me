@@ -5,6 +5,10 @@
 //! the OSD into it, converts it to NV12 and passes it to the ffmpeg sink,
 //! which drops frames rather than block when ffmpeg falls behind.
 //!
+//! A stream's feed keeps the stream up when pictures stop coming (the
+//! device was pulled or stalls): it sends the last picture again at the
+//! stream's rate, with a small mark that it is frozen, until new ones come.
+//!
 //! The stream always goes this way, so it shows what the window shows:
 //! brightness, contrast, thermal palette, the custom shader (run on a GPU
 //! device of the feed's own) and the OSD. A recording goes this way only
@@ -22,6 +26,10 @@ use crate::effect::Headless;
 use crate::ffmpeg::Feeder;
 use crate::osd;
 use crate::shader::{Compiled, Mouse};
+
+/// Without a new picture for this long the picture counts as frozen: the
+/// window marks it, a stream sends it again with a mark.
+pub const FREEZE_AFTER: Duration = Duration::from_millis(500);
 
 /// What a feed paints over each picture, read anew for every frame.
 pub struct Inputs {
@@ -58,9 +66,11 @@ impl Feed {
     ) -> Feed {
         let slot = Arc::new(Slot { picture: Mutex::new(None), ready: Condvar::new(), closed: AtomicBool::new(false) });
         let thread_slot = slot.clone();
+        // A stream holds its last picture; a recording ends with the device.
+        let hold = (!raw && fps > 0.0).then(|| Duration::from_secs_f64(1.0 / fps));
         let spawned = std::thread::Builder::new()
             .name("osd-feed".into())
-            .spawn(move || run(thread_slot, feeder, width, height, inputs));
+            .spawn(move || run(thread_slot, feeder, width, height, hold, inputs));
         if let Err(e) = spawned {
             log::warn!("cannot start the frame feed: {e}");
         }
@@ -90,12 +100,24 @@ impl Drop for Feed {
     }
 }
 
-fn run(slot: Arc<Slot>, feeder: Feeder, width: u32, height: u32, inputs: impl Fn() -> Inputs) {
+/// `hold` is the frame time at which the last picture is sent again once it
+/// is frozen; `None` sends only new pictures.
+fn run(
+    slot: Arc<Slot>,
+    feeder: Feeder,
+    width: u32,
+    height: u32,
+    hold: Option<Duration>,
+    inputs: impl Fn() -> Inputs,
+) {
     let mut painter = osd::Painter::default();
     // Made when an effect is first wanted; `Err` once it proved impossible.
     let mut gpu: Option<Result<Headless, ()>> = None;
+    // The last new picture with its capture time, and when it was last sent again.
+    let mut last: Option<(Arc<Picture>, Instant)> = None;
+    let mut repeated: Option<Instant> = None;
     loop {
-        let (picture, ts) = {
+        let taken = {
             let mut held = slot.picture.lock().unwrap();
             loop {
                 if slot.closed.load(Ordering::Relaxed) {
@@ -103,9 +125,33 @@ fn run(slot: Arc<Slot>, feeder: Feeder, width: u32, height: u32, inputs: impl Fn
                     return;
                 }
                 if let Some(taken) = held.take() {
-                    break taken;
+                    break Some(taken);
                 }
-                held = slot.ready.wait_timeout(held, Duration::from_millis(200)).unwrap().0;
+                let mut wait = Duration::from_millis(200);
+                if let (Some(frame_time), Some((_, captured))) = (hold, &last) {
+                    let now = Instant::now();
+                    let due = (*captured + FREEZE_AFTER).max(repeated.map_or(now, |t| t + frame_time));
+                    if now >= due {
+                        break None;
+                    }
+                    wait = wait.min(due - now);
+                }
+                held = slot.ready.wait_timeout(held, wait).unwrap().0;
+            }
+        };
+        let (picture, ts, frozen) = match taken {
+            Some((picture, ts)) => {
+                if hold.is_some() {
+                    last = Some((picture.clone(), ts));
+                    repeated = None;
+                }
+                (picture, ts, None)
+            }
+            None => {
+                let Some((picture, captured)) = last.clone() else { continue };
+                let now = Instant::now();
+                repeated = Some(now);
+                (picture, now, Some(now.saturating_duration_since(captured)))
             }
         };
         if (picture.width & !1) as u32 != width || (picture.height & !1) as u32 != height {
@@ -124,7 +170,7 @@ fn run(slot: Arc<Slot>, feeder: Feeder, width: u32, height: u32, inputs: impl Fn
                 picture = Arc::new(done);
             }
         }
-        let (w, h, data) = painter.nv12(&picture, &inputs.overlay, now);
+        let (w, h, data) = painter.nv12(&picture, &inputs.overlay, now, frozen);
         drop(picture);
         feeder.push(&Arc::new(RawFrame { fmt: PixFmt::Nv12, width: w, height: h, data, ts, generation: 0 }));
     }

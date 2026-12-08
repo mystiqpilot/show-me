@@ -2,11 +2,12 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
 # SHOWME_E2E_BIN=<program> tests another build than target/release/show-me.
+# SHOWME_E2E_PYTHON=<python with pywayland> for the window runs (tools/e2e/wldrive.py).
 run="${1:?run name}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/e2e/$run"
@@ -37,6 +38,8 @@ PY
 }
 
 source=pattern; fps=30; script='live:600'; xw="--xwayland"; limit=60; extra=""
+# The app follows the system's language: English unless a run asks otherwise.
+locale='LANG=en_US.UTF-8'
 case "$run" in
   signal)   cfg='auto_record = "signal"
 signal_grace_s = 3.0'; script='live:8,snow:8,live:60'; xw="" ;;
@@ -81,6 +84,17 @@ clock = "time"
 in_recordings = true
 [look]
 palette = "ironbow"' ;;
+  unplug)   rtmp_port=$(free_port)
+            cfg="auto_record = \"off\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\"
+stream_kbps = 1500"; script='live:8,gone:8,live:600' ;;
+  window)   cfg='auto_record = "off"
+aspect = "16:9"'; xw="" ;;               # the picture fills the window: its box is the window
+  window-x11) cfg='auto_record = "off"
+aspect = "16:9"' ;;
+  ukrainian) cfg='auto_record = "off"'; script='live:10,gone:600'
+            locale='LANG=ru_RU.UTF-8' ;;   # Russian systems get Ukrainian too
   *) echo "unknown run"; exit 2 ;;
 esac
 printf '%s\nshow_stats = true\nrecord_dir = "%s"\nencoder = "%s"\n%s\n' \
@@ -90,8 +104,11 @@ cat > "$out/session.sh" <<SESSION
 #!/bin/bash
 cd "$out"
 export SHOWME_CONFIG="$out/config.toml" SHOWME_TEST_SOURCE="$source" SHOWME_TEST_FPS=$fps SHOWME_TEST_SCRIPT="$script" SHOWME_LOG=debug
+unset LANGUAGE LC_ALL LC_MESSAGES; export $locale
 shot() { QT_QPA_PLATFORM=wayland spectacle -b -n -f -o "$out/\$1.png" >/dev/null 2>&1; }
 x() { python3 "$root/tools/e2e/xdrive.py" "\$@"; }
+w() { SHOWME_E2E_OUT="$out" "${SHOWME_E2E_PYTHON:-python3}" "$root/tools/e2e/wldrive.py" "\$@"; }
+box() { shot "\$1"; python3 "$root/tools/e2e/bbox.py" "$out/\$1.png" | tee "box-\$1.txt"; }
 start_x11() { env -u WAYLAND_DISPLAY "$bin" > app.log 2>&1 & app=\$!; x wait; }
 case "$run" in
   signal)
@@ -127,7 +144,8 @@ case "$run" in
     x key o; sleep 1; shot hidden            # O hides it
     x key o; sleep 0.5
     x rclick 0.3 0.05; sleep 1; shot menu
-    x click 0.354 0.754; sleep 1.5; shot settings   # "Overlay settings…"
+    x move 0.354 0.711; sleep 0.5; x move 0.62 0.711; sleep 0.3   # "Overlay"
+    x click 0.62 0.754; sleep 1.5; shot settings   # "Overlay settings…"
     x key Escape; sleep 1
     x close; wait \$app ;;
   shader)
@@ -173,6 +191,50 @@ case "$run" in
     x click 0.615 0.654; sleep 8; shot restreaming   # "2000 kbit/s": reconnects at that rate
     x close; wait \$app
     wait \$server; kill \$tls 2>/dev/null ;;
+  unplug)
+    # Recording by hand and streaming when the device goes for 8 s and comes back:
+    # the picture freezes with an outline and a timer, the stream goes on with
+    # the frozen picture, the recording goes on in a new file.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; sleep 1; x title > title-idle.txt
+    x key r; sleep 0.5
+    x rclick 0.3 0.05; sleep 1; x click 0.354 0.433   # "Start streaming"
+    sleep 3.5; x title > title-live.txt; shot live     # t≈7
+    sleep 5; x title > title-gone.txt; shot frozen     # t≈12: gone since 8 s
+    sleep 3; shot frozen-later                         # t≈15
+    sleep 6; x title > title-back.txt; shot back       # t≈21: back at 16 s, new file
+    sleep 2; x close; wait \$app
+    wait \$server ;;
+  window|window-x11)
+    # Pointer and keys through KWin (wldrive.py), as a real mouse: KWin has to
+    # see the button held to move or resize a window for the app.
+    if [ "$run" = window ]; then "$bin" > app.log 2>&1 & app=\$!; sleep 3   # native Wayland
+    else start_x11; sleep 2; x title > title.txt; fi
+    shot framed
+    w key 48; sleep 1.5                                   # B: no frame
+    read x0 y0 x1 y1 < <(box frameless)
+    # The right edge resizes it (on Wayland the window keeps the frame's height
+    # without it: black bars above and below, the sides are the picture's).
+    w drag \$(( x1 - 2 )) \$(( (y0 + y1) / 2 )) -160 0; sleep 1
+    read x0 y0 x1 y1 < <(box resized)
+    w drag \$(( (x0 + x1) / 2 )) \$(( (y0 + y1) / 2 )) 120 60; sleep 1   # left-drag moves it
+    read x0 y0 x1 y1 < <(box dragged)
+    cx=\$(( (x0 + x1) / 2 )); cy=\$(( (y0 + y1) / 2 ))
+    w rclick \$cx \$cy; sleep 1; shot menu-frameless           # right-click: the menu
+    w key 1; sleep 0.7
+    w dclick \$cx \$cy; sleep 1.5; box fullscreen > /dev/null  # double-click: full screen
+    w key 19; sleep 2; shot fullscreen-recording            # a red dot in the corner
+    w key 19; sleep 1
+    w dclick 550 350; sleep 1.5; box windowed > /dev/null   # and back
+    kill -TERM \$app; wait \$app ;;
+  ukrainian)
+    start_x11; sleep 2; x title > title.txt
+    x rclick 0.3 0.05; sleep 1; shot menu
+    x move 0.354 0.476; sleep 0.3; x move 0.5 0.476; sleep 1; shot stream-menu
+    x key Escape; sleep 0.5; x key Escape; sleep 0.5; x click 0.9 0.9; sleep 0.5
+    x key r; sleep 7; x title > title-gone.txt; shot frozen           # gone since 10 s
+    x close; wait \$app ;;
 esac
 true
 SESSION
@@ -212,6 +274,13 @@ if [ "$run" = overlay ]; then
     ffmpeg -hide_banner -loglevel error -y -ss 2 -i "$f" -frames:v 1 "$out/frame-from-file.png"
   done
 fi
+if [ "$run" = unplug ] && [ -s "$out/received.flv" ]; then
+  # The stream went on while the device was away: one frame from then.
+  ffmpeg -hide_banner -loglevel error -y -ss 8 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+fi
+for t in "$out"/title*.txt "$out"/box-*.txt; do
+  [ -e "$t" ] && echo "$(basename "$t"): $(cat "$t")"
+done
 echo "--- files"
 if [ "$run" = stream ]; then
   echo "--- bitrates the stream was started with: $(grep -o -- '-b:v [0-9]*k' "$out/app.log" | tr '\n' ' ')"

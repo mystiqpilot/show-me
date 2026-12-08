@@ -18,6 +18,7 @@ use crate::capture::{self, DeviceInfo, Mode, PixFmt, RawFrame, ReadError, Stream
 use crate::config::{AutoRecord, Config, Container, Overlay, Quality};
 use crate::decode::{self, Picture};
 use crate::feed::{self, Feed};
+use crate::i18n::tr;
 use crate::ffmpeg::{self, AudioDevice, Encoder, Output, Sink, SinkEvent, Spec, StreamShape, VideoIn};
 use crate::look::Tables;
 use crate::overlay;
@@ -65,6 +66,9 @@ pub struct Status {
     pub message: String,
     pub fps: f32,
     pub recording: Option<RecInfo>,
+    /// A recording was cut by the device going away and goes on in a new
+    /// file once it is back.
+    pub recording_waits: bool,
     pub stream: StreamState,
     pub signal_live: bool,
     pub metrics: Metrics,
@@ -345,6 +349,10 @@ struct Worker {
     stream: Option<Sink>,
     /// The bitrate the running stream was started with.
     stream_kbps: u32,
+    /// The stream's frame size: a device back in another size restarts it.
+    stream_size: (u32, u32),
+    /// A recording started by hand was cut by the device going away.
+    resume_recording: bool,
     stream_retry_at: Instant,
     finishing: Vec<JoinHandle<()>>,
     next_scan: Instant,
@@ -376,6 +384,8 @@ impl Worker {
             stream_wanted: false,
             stream: None,
             stream_kbps: 0,
+            stream_size: (0, 0),
+            resume_recording: false,
             stream_retry_at: now,
             finishing: Vec::new(),
             next_scan: now,
@@ -445,12 +455,12 @@ impl Worker {
                     Ok(data) => self.on_frame(data),
                     Err(ReadError::Timeout) => {
                         if open.last_frame.elapsed() > Duration::from_secs(3) {
-                            self.close_device("The video device stopped sending pictures");
+                            self.close_device(tr("The video device stopped sending pictures"));
                         }
                     }
                     Err(ReadError::Lost(e)) => {
                         log::info!("device lost: {e}");
-                        self.close_device("Video device disconnected");
+                        self.close_device(tr("Video device disconnected"));
                     }
                 }
             }
@@ -471,6 +481,9 @@ impl Worker {
                 Cmd::ToggleRecord => {
                     if self.rec.is_some() {
                         self.stop_recording();
+                    } else if self.resume_recording && self.open.is_none() {
+                        self.set_resume(false);
+                        self.toast(tr("The recording will not go on when the device is back").into());
                     } else {
                         self.start_recording(config, false);
                     }
@@ -502,15 +515,15 @@ impl Worker {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     log::info!("saved {}", path.display());
                     crate::platform::media_scan(&path);
-                    self.toast(format!("Saved {name}"));
+                    self.toast(tr("Saved {name}").replace("{name}", &name));
                 }
                 SinkEvent::Failed { streaming: false, message } => {
                     log::warn!("recording failed: {message}");
-                    self.toast(format!("Recording stopped: {message}"));
+                    self.toast(tr("Recording stopped: {why}").replace("{why}", &message));
                 }
                 SinkEvent::Failed { streaming: true, message } => {
                     log::warn!("stream failed: {message}");
-                    self.toast(format!("Stream: {message}"));
+                    self.toast(tr("Stream: {why}").replace("{why}", &message));
                 }
             }
         }
@@ -539,8 +552,8 @@ impl Worker {
         let devices = capture::list_devices();
         let pick = choose_device(&devices, &config.device).cloned();
         let mut message = match (&pick, devices.is_empty()) {
-            (None, true) => "No video device".to_owned(),
-            (None, false) => format!("Waiting for “{}”", config.device),
+            (None, true) => tr("No video device").to_owned(),
+            (None, false) => tr("Waiting for “{name}”").replace("{name}", &config.device),
             _ => String::new(),
         };
 
@@ -563,6 +576,11 @@ impl Worker {
                         connect_handled: false,
                     });
                     self.stream_retry_at = now;
+                    // A stream kept up with the frozen picture goes on with
+                    // the new one if it has the same size.
+                    if self.stream.is_some() && self.stream_size != (mode.width & !1, mode.height & !1) {
+                        self.stop_stream();
+                    }
                     self.status(|s| {
                         s.device = Some(device);
                         s.modes = modes;
@@ -580,9 +598,15 @@ impl Worker {
         (self.repaint)();
     }
 
+    /// The device went away (or another one was picked). A recording ends
+    /// as a complete file; one started by hand goes on in a new file once a
+    /// device is back. A stream stays up and shows the last picture, frozen.
     fn close_device(&mut self, message: &str) {
+        let manual = self.shared.config.lock().unwrap().auto_record == AutoRecord::Off;
+        if self.rec.is_some() && manual {
+            self.set_resume(true);
+        }
         self.stop_recording();
-        self.stop_stream();
         self.open = None;
         *self.shared.raw.lock().unwrap() = None;
         *self.shared.picture.lock().unwrap() = None;
@@ -662,8 +686,12 @@ impl Worker {
                 connected = true;
             }
         }
-        if connected && config.auto_record == AutoRecord::Connect && self.rec.is_none() {
+        let resume = self.resume_recording && config.auto_record == AutoRecord::Off;
+        if connected && (config.auto_record == AutoRecord::Connect || resume) && self.rec.is_none() {
             self.start_recording(config, false);
+        }
+        if connected && self.resume_recording {
+            self.set_resume(false);
         }
 
         if let Some(rec) = &self.rec {
@@ -675,7 +703,7 @@ impl Worker {
                 self.stop_recording();
                 if retry {
                     self.hardware_failed = true;
-                    self.toast("Hardware encoder failed, recording with x264".into());
+                    self.toast(tr("Hardware encoder failed, recording with x264").into());
                     self.start_recording(config, true);
                 }
             } else if config.split_minutes > 0
@@ -737,16 +765,16 @@ impl Worker {
 
     fn start_recording(&mut self, config: &Config, retried: bool) {
         let Some(ffmpeg) = self.ffmpeg.clone() else {
-            self.toast(ffmpeg::MISSING.into());
+            self.toast(ffmpeg::missing().into());
             return;
         };
         let Some(video) = self.video_in() else {
-            self.toast("No video to record".into());
+            self.toast(tr("No video to record").into());
             return;
         };
         let dir = config.record_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.toast(format!("Cannot use {}: {e}", dir.display()));
+            self.toast(tr("Cannot use {path}: {why}").replace("{path}", &dir.display().to_string()).replace("{why}", &e.to_string()));
             return;
         }
 
@@ -791,7 +819,7 @@ impl Worker {
                 self.rec = Some(Recording { sink, since, copy, retried, burnt_in, _subtitles: subtitles });
                 self.status(|s| s.recording = Some(RecInfo { file, since }));
             }
-            Err(e) => self.toast(format!("Cannot start ffmpeg: {e}")),
+            Err(e) => self.toast(tr("Cannot start ffmpeg: {why}").replace("{why}", &e.to_string())),
         }
         (self.repaint)();
     }
@@ -826,17 +854,18 @@ impl Worker {
             this.toast(text.to_owned());
         };
         let Some(ffmpeg) = self.ffmpeg.clone() else {
-            return give_up(self, ffmpeg::MISSING);
+            return give_up(self, ffmpeg::missing());
         };
         let url = config.stream_url.trim();
         if !(url.starts_with("rtmps://") || url.starts_with("rtmp://")) {
-            return give_up(self, "Set the stream server first: Stream settings → Server and key…");
+            return give_up(self, tr("Set the stream server first: Stream settings → Server and key…"));
         }
         let key = config.stream_key.trim();
         let url =
             if key.is_empty() { url.to_owned() } else { format!("{}/{key}", url.trim_end_matches('/')) };
         let Some(camera) = self.video_in() else { return };
         self.stream_kbps = config.stream_kbps;
+        self.stream_size = (camera.width & !1, camera.height & !1);
         let shape = StreamShape::new(config.stream_kbps.clamp(300, 50_000));
         // The stream shows what the window shows: decoded pictures with the
         // picture adjustments, and the OSD painted in, at a whole fraction of
@@ -865,9 +894,14 @@ impl Worker {
                 self.stream = Some(sink);
                 self.status(|s| s.stream = StreamState::On { since });
             }
-            Err(e) => give_up(self, &format!("Cannot start ffmpeg: {e}")),
+            Err(e) => give_up(self, &tr("Cannot start ffmpeg: {why}").replace("{why}", &e.to_string())),
         }
         (self.repaint)();
+    }
+
+    fn set_resume(&mut self, on: bool) {
+        self.resume_recording = on;
+        self.status(|s| s.recording_waits = on);
     }
 
     fn stop_stream(&mut self) {
