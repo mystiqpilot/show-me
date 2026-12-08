@@ -103,6 +103,7 @@ lines = [
     "|---|---|---|",
     "| Fira Sans ExtraBold 4.301 (overlay font) | SIL OFL 1.1, see OFL.txt | https://github.com/mozilla/Fira |",
     "| egui's built-in fonts: Ubuntu Light, Hack, Noto Emoji, emoji-icon-font | Ubuntu Font Licence 1.0, MIT, SIL OFL 1.1, MIT | https://github.com/emilk/egui |",
+    "| Phosphor Icons 2.1, regular (menu icons, cut down to the ones used) | MIT, see Phosphor-LICENSE.txt | https://github.com/phosphor-icons/core |",
     "| libuvc 0.0.7 (Android) | BSD-3-Clause | https://github.com/libuvc/libuvc |",
     "| libusb (Android) | LGPL-2.1-or-later | https://github.com/libusb/libusb |",
     "| FFmpeg n8.1.3, as a separate program in the Android APK and as ffmpeg.exe in the Windows zip | GPL-3.0-or-later as configured | https://ffmpeg.org |",
@@ -132,6 +133,7 @@ PY
 echo "== Packages"
 cp README.md LICENSE "$stage/"
 cp assets/fonts/OFL.txt "$stage/OFL.txt"
+cp assets/fonts/Phosphor-LICENSE.txt "$stage/Phosphor-LICENSE.txt"
 cp "$stage/THIRD-PARTY.md" "$dist/THIRD-PARTY.md"
 
 cp "$linux_bin" "$stage/show-me"
