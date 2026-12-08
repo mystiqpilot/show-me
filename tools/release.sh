@@ -24,6 +24,10 @@ dist="$root/dist"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.2.12479018}"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+# The Windows icon and version resource need a resource compiler; the NDK's
+# llvm-windres does it when no MinGW one is installed.
+ndk_windres="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-windres"
+[ -z "${SHOWME_WINDRES:-}" ] && [ -x "$ndk_windres" ] && export SHOWME_WINDRES="$ndk_windres"
 
 # A build folder of its own: these flags differ from a normal build's and
 # would otherwise make both rebuild everything each time.
@@ -40,6 +44,10 @@ linux_bin="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/show-me"
 echo "== Windows x86_64"
 cargo zigbuild --release --target x86_64-pc-windows-gnu || fail "Windows build"
 windows_bin="$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/show-me.exe"
+# ffmpeg.exe for the zip, built through the neutral path (its configure line
+# stays inside the program): /projects/show-me/tools/ffmpeg-windows.sh
+windows_ffmpeg="$root/target/ffmpeg-win/ffmpeg.exe"
+[ -f "$windows_ffmpeg" ] || fail "no ffmpeg.exe: run /projects/show-me/tools/ffmpeg-windows.sh"
 
 echo "== Android"
 for abi in arm64-v8a x86_64; do
@@ -81,12 +89,18 @@ lines = [
     "| egui's built-in fonts: Ubuntu Light, Hack, Noto Emoji, emoji-icon-font | Ubuntu Font Licence 1.0, MIT, SIL OFL 1.1, MIT | https://github.com/emilk/egui |",
     "| libuvc 0.0.7 (Android) | BSD-3-Clause | https://github.com/libuvc/libuvc |",
     "| libusb (Android) | LGPL-2.1-or-later | https://github.com/libusb/libusb |",
-    "| FFmpeg n8.1.3, as a separate program in the Android APK | GPL-3.0-or-later as configured | https://ffmpeg.org |",
-    "| x264 (inside that FFmpeg) | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 |",
-    "| Mbed TLS 3.6.8 (inside that FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
+    "| FFmpeg n8.1.3, as a separate program in the Android APK and as ffmpeg.exe in the Windows zip | GPL-3.0-or-later as configured | https://ffmpeg.org |",
+    "| x264, stable branch at b35605ace3ddf7c1a5d67a2eb553f034aef41d55 (inside both FFmpeg builds) | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 |",
+    "| Mbed TLS 3.6.8 (inside the Android FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
+    "| nv-codec-headers n12.1.14.0 (inside ffmpeg.exe) | MIT | https://github.com/FFmpeg/nv-codec-headers |",
+    "| AMF headers v1.5.3 (inside ffmpeg.exe) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/AMF |",
     "",
-    "The source of everything above, and the scripts that build it, are in the Show Me",
-    "repository at the tag of this release: https://github.com/mystiqpilot/show-me",
+    "The scripts that build all of the above are in the Show Me repository at the tag of this",
+    "release (https://github.com/mystiqpilot/show-me): android/ffmpeg/build.sh fetches FFmpeg",
+    "(tag n8.1.3 of https://github.com/FFmpeg/FFmpeg), x264 (the commit above) and Mbed TLS",
+    "(tag mbedtls-3.6.8), and tools/ffmpeg-windows.sh builds ffmpeg.exe from the same FFmpeg and x264",
+    "sources with the two header packages above. Those sources, unchanged, are the",
+    "corresponding source of the FFmpeg programs shipped here.",
     "",
     "## Rust crates",
     "",
@@ -113,7 +127,9 @@ cp assets/icon/show-me-256.png "$stage/show-me.png"
 rm "$stage/show-me" "$stage/show-me.desktop" "$stage/show-me.png"
 
 cp "$windows_bin" "$stage/show-me.exe"
+cp "$windows_ffmpeg" "$stage/ffmpeg.exe"
 (cd "$dist/stage" && zip -q -r -X "$dist/$name-windows-x86_64.zip" "$name") || fail "zip"
+rm "$stage/ffmpeg.exe"
 
 cp "$apk" "$dist/$name-android.apk"
 rm -rf "$dist/stage"

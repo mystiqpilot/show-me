@@ -94,9 +94,11 @@ Recording and streaming are done by `ffmpeg`, which the app starts in the backgr
 picture itself does not need it.
 
 - Linux: install `ffmpeg` from the distribution.
-- Windows: put `ffmpeg.exe` next to `show-me.exe` (an unpacked ffmpeg archive in a folder
-  there works too), or install it with `winget install ffmpeg`, Scoop or Chocolatey. The app
-  also finds an ffmpeg installed while it is running, without a restart.
+- Windows: the release zip has an `ffmpeg.exe` next to `show-me.exe`, built for what Show Me
+  needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no Quick Sync). Without it, put any
+  `ffmpeg.exe` there (an unpacked ffmpeg archive in a folder there works too), or install it
+  with `winget install ffmpeg`, Scoop or Chocolatey. The one next to the app is used first. The
+  app also finds an ffmpeg installed while it is running, without a restart.
 - Anywhere else: `ffmpeg = 'D:\tools\ffmpeg.exe'` in the settings file (single quotes keep the backslashes).
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
@@ -188,7 +190,10 @@ any later version: see `LICENSE`.
 
 - libuvc 0.0.7 (BSD) in `third_party/libuvc` and libusb (LGPL-2.1, built by the `libusb1-sys`
   crate) read the USB receiver on Android.
-- The Android APK carries an ffmpeg program built with x264 (GPL) and mbedTLS (Apache-2.0).
+- The Android APK carries an ffmpeg program built with x264 (GPL) and mbedTLS (Apache-2.0)
+  by `android/ffmpeg/build.sh`.
+- The Windows zip carries an `ffmpeg.exe` built with x264 and the NVENC and AMF headers (MIT)
+  by `tools/ffmpeg-windows.sh`, from the same ffmpeg and x264 sources.
 
 ## Font
 
@@ -204,3 +209,5 @@ Open Font License 1.1: `assets/fonts/OFL.txt`.
   list while streaming.
 - Shaders: one pass and one input; Shadertoy's buffers, extra channels, keyboard and sound
   inputs are not there. On a phone only the shaders that come with the app can be picked.
+- Android writes no OSD subtitle file next to recordings: the system allows only media files
+  in the Movies folder.
