@@ -556,6 +556,11 @@ impl App {
                     );
                     ui.end_row();
                 });
+                ui.add_space(4.0);
+                ui.weak(
+                    "Sent as 720p at up to 30 fps. 1500 kbit/s keeps the picture moving on\n\
+                     weak satellite and mobile links; up to 2500 is sharper on good ones.",
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     save = ui.button("Save").clicked();

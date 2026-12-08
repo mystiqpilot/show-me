@@ -73,10 +73,18 @@ number, and the picture goes on without the effect. The folder's `README.txt` ha
 
 **Streaming** (RTMP/RTMPS): *Stream settings…* takes the server URL
 (for example `rtmps://a.rtmps.youtube.com/live2`) and the stream key once, then
-*Start streaming* / *Stop streaming*. A lost connection is retried every 5 seconds.
+*Start streaming* / *Stop streaming*.
 The stream is H.264 Constrained Baseline without B-frames, so services that play it to
 viewers over WebRTC can pass it through unchanged; if such a service asks which codec the
-incoming stream has, choose H.264. 2500 kbit/s is plenty for 720p.
+incoming stream has, choose H.264.
+
+The stream is made for links whose speed swings and drops out, such as a satellite or mobile
+uplink: it is sent as 720p (smaller sources as they are) at up to 30 fps (a 60 fps source
+streams at 30, a 50 fps one at 25), with a keyframe every 2 seconds and only a few frames
+of queue, so a slow moment costs a few dropped frames instead of seconds of delay. A
+connection that stalls for 5 seconds is closed and a new one made 2 seconds later. The
+default bitrate is 1500 kbit/s, which keeps the picture moving even when the link is weak;
+up to 2500 gives a sharper picture on a link that is good all the time.
 
 ## ffmpeg
 

@@ -220,7 +220,7 @@ impl Default for Config {
             record_dir: String::new(),
             stream_url: String::new(),
             stream_key: String::new(),
-            stream_kbps: 4500,
+            stream_kbps: 1500,
             show_stats: false,
             signal_grace_s: 5.0,
             encoder: "auto".into(),
@@ -337,6 +337,6 @@ mod tests {
     fn missing_and_unknown_keys_fall_back_to_defaults() {
         let config: Config = toml::from_str("split_minutes = 3\nfuture_key = 1\n").unwrap();
         assert_eq!(config.split_minutes, 3);
-        assert_eq!(config.stream_kbps, 4500);
+        assert_eq!(config.stream_kbps, 1500);
     }
 }

@@ -197,19 +197,25 @@ pub struct StreamShape {
 }
 
 impl StreamShape {
+    /// The stream as the stream lab found best for a satellite uplink where
+    /// the link's rate swings and drops out ("no freezes first"): 720p at
+    /// most 30 fps, a short rate buffer, and queues of a few frames, so that a
+    /// slow moment drops frames instead of building up seconds of delay, and
+    /// a stalled connection is given up and made anew within seconds.
+    /// Measurements: the stream lab's report (`tools/streamlab`).
     pub fn new(kbps: u32) -> StreamShape {
         StreamShape {
             kbps,
-            max_height: 0,
-            max_fps: 0.0,
+            max_height: 720,
+            max_fps: 30.0,
             keyframe_secs: 2.0,
-            vbv_secs: 2.0,
+            vbv_secs: 1.0,
             preset: "veryfast",
             audio_kbps: 128,
-            input_queue: 512,
-            app_queue: 0,
-            send_buffer: 0,
-            stall_timeout_secs: 0,
+            input_queue: 4,
+            app_queue: 4,
+            send_buffer: 128 * 1024,
+            stall_timeout_secs: 5,
             wallclock: false,
             denoise: false,
         }
@@ -1030,9 +1036,28 @@ mod tests {
         });
         assert!(args.contains("anullsrc"), "{args}");
         assert!(args.contains("-map 0:v:0 -map 1:a:0"), "{args}");
-        assert!(args.contains("-b:v 4500k -maxrate 4500k -bufsize 9000k"), "{args}");
+        assert!(args.contains("-b:v 4500k -maxrate 4500k -bufsize 4500k"), "{args}");
         assert!(args.contains("-c:a aac"), "{args}");
         assert!(args.ends_with("-f flv -flvflags no_duration_filesize rtmps://host/app/key"), "{args}");
+    }
+
+    /// The lab's findings for a swinging satellite uplink: 720p, short
+    /// queues, a stalled connection given up after 5 s.
+    #[test]
+    fn streams_are_lean() {
+        let args = joined(&Spec {
+            video: VideoIn { fmt: PixFmt::Nv12, width: 1920, height: 1080, fps: (30, 1) },
+            audio: None,
+            encoder: Encoder::X264,
+            output: Output::Stream { url: "rtmps://host/app/key".into(), shape: StreamShape::new(2000) },
+        });
+        assert!(args.contains("-thread_queue_size 4 "), "{args}");
+        assert!(args.contains("-vf scale=-2:720"), "{args}");
+        assert!(args.contains("-b:v 2000k -maxrate 2000k -bufsize 2000k"), "{args}");
+        assert!(args.contains("-send_buffer_size 131072 -rw_timeout 5000000"), "{args}");
+        assert_eq!(stream_rate((60, 1), 30.0), (60, 2));
+        assert_eq!(stream_rate((25, 1), 30.0), (25, 1));
+        assert_eq!(stream_rate((50, 1), 30.0), (50, 2));
     }
 
     #[test]

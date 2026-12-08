@@ -25,6 +25,10 @@ use crate::shader;
 use crate::subtitles;
 use crate::signal::{Detector, Metrics};
 
+/// Wait before a lost stream is started again: short, because a satellite
+/// link's drop-outs are mostly seconds long.
+const STREAM_RETRY: Duration = Duration::from_secs(2);
+
 pub enum Cmd {
     ToggleRecord,
     Split,
@@ -681,7 +685,7 @@ impl Worker {
         if self.stream_wanted {
             if self.stream.as_ref().is_some_and(|s| !s.alive()) {
                 self.stop_stream();
-                self.stream_retry_at = Instant::now() + Duration::from_secs(5);
+                self.stream_retry_at = Instant::now() + STREAM_RETRY;
                 self.status(|s| s.stream = StreamState::Retrying);
                 (self.repaint)();
             }
