@@ -20,6 +20,10 @@ const TOAST_TIME: Duration = Duration::from_secs(4);
 const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
 const RED: Color32 = Color32::from_rgb(235, 60, 50);
 
+/// Bitrates offered in the menu, kbit/s; 1500 is the default (the stream lab's
+/// pick for links that slow down), others go through the dialog.
+const BITRATES: [u32; 5] = [1000, 1500, 2000, 2500, 3500];
+
 struct StreamDraft {
     url: String,
     key: String,
@@ -329,14 +333,30 @@ impl App {
             self.engine.send(Cmd::ToggleStream);
             ui.close();
         }
-        if ui.button("Stream settings…").clicked() {
-            self.stream_dialog = Some(StreamDraft {
-                url: config.stream_url.clone(),
-                key: config.stream_key.clone(),
-                kbps: config.stream_kbps,
-            });
-            ui.close();
-        }
+        ui.menu_button("Stream settings", |ui| {
+            if ui.button("Server and key…").clicked() {
+                self.stream_dialog = Some(StreamDraft {
+                    url: config.stream_url.clone(),
+                    key: config.stream_key.clone(),
+                    kbps: config.stream_kbps,
+                });
+                ui.close();
+            }
+            ui.separator();
+            ui.weak("Bitrate");
+            let mut rates = BITRATES.to_vec();
+            if !rates.contains(&config.stream_kbps) {
+                rates.push(config.stream_kbps);
+                rates.sort_unstable();
+            }
+            for kbps in rates {
+                if ui.radio(config.stream_kbps == kbps, format!("{kbps} kbit/s")).clicked() {
+                    self.engine.configure(|c| c.stream_kbps = kbps);
+                    ui.close();
+                }
+            }
+            ui.weak("Lower keeps the picture moving\non a weak link. A running stream\nreconnects at the new rate.");
+        });
 
         ui.separator();
         ui.menu_button("Device", |ui| {

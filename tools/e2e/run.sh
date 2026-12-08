@@ -157,14 +157,20 @@ case "$run" in
     x key Escape; sleep 1
     x close; wait \$app ;;
   stream)
-    # A local RTMPS endpoint: TLS ends in socat, ffmpeg takes the RTMP publish.
-    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
-      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
-    socat "OPENSSL-LISTEN:$tls_port,bind=127.0.0.1,reuseaddr,cert=$out/cert.pem,key=$out/key.pem,verify=0" \
+    # A local RTMPS endpoint: TLS ends in socat, ffmpeg takes the RTMP publish;
+    # a second listener takes the stream again after the bitrate change.
+    ( for f in received received-2; do
+        ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+          -c copy -y "$out/\$f.flv"
+      done ) > server.log 2>&1 & server=\$!
+    socat "OPENSSL-LISTEN:$tls_port,bind=127.0.0.1,reuseaddr,fork,cert=$out/cert.pem,key=$out/key.pem,verify=0" \
       "TCP:127.0.0.1:$rtmp_port" > socat.log 2>&1 & tls=\$!
     start_x11; sleep 2
     x rclick 0.3 0.05; sleep 1; shot menu
     x click 0.354 0.433; sleep 9; shot streaming   # "Start streaming"
+    x rclick 0.3 0.05; sleep 1
+    x move 0.354 0.476; sleep 0.3; x move 0.5 0.476; sleep 1; shot stream-menu   # "Stream settings"
+    x click 0.615 0.654; sleep 8; shot restreaming   # "2000 kbit/s": reconnects at that rate
     x close; wait \$app
     wait \$server; kill \$tls 2>/dev/null ;;
 esac
@@ -207,7 +213,10 @@ if [ "$run" = overlay ]; then
   done
 fi
 echo "--- files"
-for f in "$out"/rec/* "$out"/received.flv; do
+if [ "$run" = stream ]; then
+  echo "--- bitrates the stream was started with: $(grep -o -- '-b:v [0-9]*k' "$out/app.log" | tr '\n' ' ')"
+fi
+for f in "$out"/rec/* "$out"/received.flv "$out"/received-2.flv; do
   [ -e "$f" ] && probe "$f"
 done
 exit 0

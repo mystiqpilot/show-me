@@ -71,9 +71,11 @@ palettes and brightness/contrast as editable examples. Two kinds of file:
 A shader is reloaded as soon as its file is saved; a mistake shows as a message with the line
 number, and the picture goes on without the effect. The folder's `README.txt` has the details.
 
-**Streaming** (RTMP/RTMPS): *Stream settings…* takes the server URL
+**Streaming** (RTMP/RTMPS): *Stream settings → Server and key…* takes the server URL
 (for example `rtmps://a.rtmps.youtube.com/live2`) and the stream key once, then
-*Start streaming* / *Stop streaming*.
+*Start streaming* / *Stop streaming*. *Stream settings* also offers bitrates from 1000 to
+3500 kbit/s in one click (any other value in the dialog); a running stream reconnects at
+the new rate at once.
 The stream is H.264 Constrained Baseline without B-frames, so services that play it to
 viewers over WebRTC can pass it through unchanged; if such a service asks which codec the
 incoming stream has, choose H.264.

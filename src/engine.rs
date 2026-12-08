@@ -343,6 +343,8 @@ struct Worker {
     rec: Option<Recording>,
     stream_wanted: bool,
     stream: Option<Sink>,
+    /// The bitrate the running stream was started with.
+    stream_kbps: u32,
     stream_retry_at: Instant,
     finishing: Vec<JoinHandle<()>>,
     next_scan: Instant,
@@ -373,6 +375,7 @@ impl Worker {
             rec: None,
             stream_wanted: false,
             stream: None,
+            stream_kbps: 0,
             stream_retry_at: now,
             finishing: Vec::new(),
             next_scan: now,
@@ -683,6 +686,12 @@ impl Worker {
         }
 
         if self.stream_wanted {
+            // A new bitrate takes a new connection: ffmpeg cannot change it
+            // in a running stream.
+            if self.stream.is_some() && self.stream_kbps != config.stream_kbps {
+                self.stop_stream();
+                self.stream_retry_at = Instant::now();
+            }
             if self.stream.as_ref().is_some_and(|s| !s.alive()) {
                 self.stop_stream();
                 self.stream_retry_at = Instant::now() + STREAM_RETRY;
@@ -821,12 +830,13 @@ impl Worker {
         };
         let url = config.stream_url.trim();
         if !(url.starts_with("rtmps://") || url.starts_with("rtmp://")) {
-            return give_up(self, "Set the stream server first: Stream settings…");
+            return give_up(self, "Set the stream server first: Stream settings → Server and key…");
         }
         let key = config.stream_key.trim();
         let url =
             if key.is_empty() { url.to_owned() } else { format!("{}/{key}", url.trim_end_matches('/')) };
         let Some(camera) = self.video_in() else { return };
+        self.stream_kbps = config.stream_kbps;
         let shape = StreamShape::new(config.stream_kbps.clamp(300, 50_000));
         // The stream shows what the window shows: decoded pictures with the
         // picture adjustments, and the OSD painted in, at a whole fraction of
