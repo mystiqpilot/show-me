@@ -12,6 +12,8 @@ mod effect;
 mod engine;
 mod feed;
 mod ffmpeg;
+#[cfg(feature = "lab")]
+pub mod lab;
 mod look;
 mod osd;
 mod overlay;

@@ -12,6 +12,15 @@ repository = "https://github.com/mystiqpilot/show-me"
 name = "show_me"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+# The stream lab's sender (tools/streamlab): not part of the app.
+lab = []
+
+[[bin]]
+name = "stream-lab"
+path = "tools/streamlab/sender.rs"
+required-features = ["lab"]
+
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
 egui = { version = "0.37", default-features = false, features = ["bytemuck", "default_fonts"] }
