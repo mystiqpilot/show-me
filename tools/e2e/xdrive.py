@@ -79,6 +79,23 @@ elif cmd == "drag":
         xtest.fake_input(d, X.MotionNotify, x=px + dx * i // 20, y=py + dy * i // 20); d.sync(); time.sleep(0.02)
     time.sleep(0.1)
     xtest.fake_input(d, X.ButtonRelease, 1); d.sync()
+elif cmd == "wheel":
+    # At a point of the window, N notches: positive turns it up (button 4).
+    x, y, ww, hh = origin(w)
+    px, py = int(x + float(args[0]) * ww), int(y + float(args[1]) * hh)
+    xtest.fake_input(d, X.MotionNotify, x=px, y=py); d.sync(); time.sleep(0.15)
+    notches = int(args[2])
+    button = 4 if notches > 0 else 5
+    for _ in range(abs(notches)):
+        xtest.fake_input(d, X.ButtonPress, button); d.sync(); time.sleep(0.03)
+        xtest.fake_input(d, X.ButtonRelease, button); d.sync(); time.sleep(0.05)
+elif cmd == "grab":
+    # The window's own pixels through X, for sessions where the compositor
+    # cannot take screenshots (KWin 6.8.4's virtual backend crashes on it).
+    from PIL import Image
+    g = w.get_geometry()
+    raw = w.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xFFFFFFFF)
+    Image.frombytes("RGB", (g.width, g.height), raw.data, "raw", "BGRX").save(args[0])
 elif cmd == "close":
     wm_protocols = d.intern_atom("WM_PROTOCOLS")
     wm_delete = d.intern_atom("WM_DELETE_WINDOW")

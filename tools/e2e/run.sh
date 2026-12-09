@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -117,6 +117,44 @@ aspect = "16:9"'; xw=""
 [zoom]
 mode = "lens"
 in_recordings = true' ;;
+  images)   rtmp_port=$(free_port)
+            # A logo with soft transparent edges, and a crosshair over the whole picture.
+            python3 - "$out" <<'PY'
+import sys
+from PIL import Image, ImageDraw
+out = sys.argv[1]
+logo = Image.new("RGBA", (240, 120), (0, 0, 0, 0))
+d = ImageDraw.Draw(logo)
+d.rounded_rectangle((4, 4, 236, 116), 28, fill=(230, 40, 40, 220), outline=(255, 255, 255, 255), width=6)
+d.text((70, 45), "LOGO", fill=(255, 255, 255, 255), font_size=36)
+logo.save(f"{out}/logo.png")
+cross = Image.new("RGBA", (640, 360), (0, 0, 0, 0))
+d = ImageDraw.Draw(cross)
+d.line((320, 60, 320, 300), fill=(0, 255, 0, 255), width=4)
+d.line((140, 180, 500, 180), fill=(0, 255, 0, 255), width=4)
+d.ellipse((260, 120, 380, 240), outline=(0, 255, 0, 255), width=4)
+cross.save(f"{out}/cross.png")
+PY
+            cfg="auto_record = \"off\"
+aspect = \"16:9\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\""
+            extra="
+[images]
+show = true
+in_stream = true
+in_recordings = true
+[[images.items]]
+path = \"$out/logo.png\"
+x = 0.15
+y = 0.2
+width = 0.2
+opacity = 90.0
+[[images.items]]
+path = \"$out/cross.png\"
+x = 0.5
+y = 0.5
+width = 1.0" ;;
   ukrainian) cfg='auto_record = "off"'; script='live:10,gone:600'
             locale='LANG=ru_RU.UTF-8' ;;   # Russian systems get Ukrainian too
   *) echo "unknown run"; exit 2 ;;
@@ -129,7 +167,13 @@ cat > "$out/session.sh" <<SESSION
 cd "$out"
 export SHOWME_CONFIG="$out/config.toml" SHOWME_TEST_SOURCE="$source" SHOWME_TEST_FPS=$fps SHOWME_TEST_SCRIPT="$script" SHOWME_LOG=debug
 unset LANGUAGE LC_ALL LC_MESSAGES; export $locale
-shot() { QT_QPA_PLATFORM=wayland spectacle -b -n -f -o "$out/\$1.png" >/dev/null 2>&1; }
+# SHOWME_E2E_GRAB=1 takes X11 windows' shots through X instead of KWin's
+# screenshot plugin, which crashes the virtual KWin 6.8.4 (2026-12-09).
+if [ -n "\$SHOWME_E2E_GRAB" ]; then
+  shot() { python3 "$root/tools/e2e/xdrive.py" grab "$out/\$1.png"; }
+else
+  shot() { QT_QPA_PLATFORM=wayland spectacle -b -n -f -o "$out/\$1.png" >/dev/null 2>&1; }
+fi
 x() { python3 "$root/tools/e2e/xdrive.py" "\$@"; }
 w() { SHOWME_E2E_OUT="$out" "${SHOWME_E2E_PYTHON:-python3}" "$root/tools/e2e/wldrive.py" "\$@"; }
 box() { shot "\$1"; python3 "$root/tools/e2e/bbox.py" "$out/\$1.png" | tee "box-\$1.txt"; }
@@ -295,6 +339,23 @@ case "$run" in
     w move \$(( x0 + (x1 - x0) / 4 )) \$(( y0 + (y1 - y0) / 3 )); sleep 3; shot lens-moved
     w key 19; sleep 1
     kill -TERM \$app; wait \$app ;;
+  images)
+    # Two images on screen, in the stream and burnt into a recording; the
+    # Images dialog moves the logo by a drag and makes it bigger with the wheel.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; sleep 2; shot placed
+    x key l; sleep 0.5; x key r; sleep 3
+    x rclick 0.3 0.05; sleep 1
+    x move 0.354 0.711; sleep 0.5; x move 0.62 0.711; sleep 0.3   # "Overlay"
+    x click 0.62 0.797; sleep 1.5; shot dialog                     # "Images…"
+    x click 0.15 0.2; sleep 0.5                                    # pick the logo
+    x drag 0.15 0.2 300 200; sleep 0.5
+    x wheel 0.15 0.2 0; x wheel 0.462 0.570 3; sleep 1.5; shot arranged
+    x key Escape; sleep 3; shot done
+    x key r; sleep 1; x key l; sleep 1
+    x close; wait \$app
+    wait \$server ;;
   ukrainian)
     start_x11; sleep 2; x title > title.txt
     x rclick 0.3 0.05; sleep 1; shot menu
@@ -345,6 +406,13 @@ if [ "$run" = zoom ] && [ -s "$out/received.flv" ]; then
   # The stream carried the zoom: one frame a second, to compare with the shots.
   mkdir -p "$out/stream"
   ffmpeg -hide_banner -loglevel error -y -i "$out/received.flv" -vf fps=1 "$out/stream/%02d.png"
+fi
+if [ "$run" = images ]; then
+  [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -sseof -1.5 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+  for f in "$out"/rec/*.m*; do
+    ffmpeg -hide_banner -loglevel error -y -ss 1 -i "$f" -frames:v 1 "$out/frame-from-file.png"
+  done
+  echo "--- saved images"; grep -A6 'items' "$out/config.toml" | grep -E '^(x|y|width) '
 fi
 if [ "$run" = zoom-lens ]; then
   for f in "$out"/rec/*.m*; do

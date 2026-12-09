@@ -51,6 +51,15 @@ Zoom → Reset zoom* goes back. *Picture → Zoom* picks how it follows the mous
 recordings* (off by default) does the same for recordings, which are then always re-encoded.
 On a phone two fingers zoom and a drag moves the zoomed picture.
 
+**Your own images** (logo, crosshair, frame): *Overlay → Images…* adds PNG, JPEG or WebP
+files (PNG and WebP keep their transparency). While that dialog is open, drag an image on the
+picture to move it and turn the mouse wheel over it to change its size (on a phone: drag, and
+two fingers for the size); clear parts of an image let a press through to the image below.
+Each image has its own opacity and can be hidden. The dialog has its own switches for the
+screen, the stream (on by default) and recordings (off by default; such recordings are
+re-encoded). The images stay over the picture as placed, also when it is zoomed, and under
+the callsign and clock.
+
 **When the device goes away** (cable pulled, receiver restarted), the last picture stays on
 screen with an amber outline and *Picture frozen for N s*, and the app picks the device up again
 as soon as it is back. A stream keeps going with the frozen picture, marked by a thin amber
@@ -200,7 +209,10 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
 look. Brightness, contrast and palette are in a `[look]` table, the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
-`in_recordings`).
+`in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
+`[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as
+fractions of the picture, `opacity` in percent). A changed image file is read again while
+the app runs. On a phone picked images are copied into the app's own folder.
 The window's place and size are kept by the app itself (`app.ron` in the user data folder).
 
 ## Build

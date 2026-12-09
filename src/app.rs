@@ -15,6 +15,7 @@ use crate::engine::{self, Cmd, Engine, Status, StreamState, VideoFrame};
 use crate::feed::FREEZE_AFTER;
 use crate::i18n::{self, Lang, tr};
 use crate::icons;
+use crate::images::{self, Images};
 use crate::osd;
 use crate::look::{Look, Palette};
 use crate::overlay;
@@ -58,6 +59,15 @@ enum PromptTarget {
     OverlayText,
     StreamUrl,
     StreamKey,
+}
+
+/// An image file being picked: a desktop's file dialog on its own thread,
+/// or the phone's picker.
+enum ImagePick {
+    #[cfg(not(target_os = "android"))]
+    Dialog(Receiver<Option<PathBuf>>),
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    System(platform::ImagePick),
 }
 
 /// What a text field wants asked: target, dialog title, current value, hidden.
@@ -116,6 +126,15 @@ pub struct App {
     /// Brightness and contrast are being set; changes show at once and are
     /// saved on "Done".
     picture_dialog: bool,
+    /// The images dialog is open: images on the picture can be moved and
+    /// resized, the zoom and the frameless window's drag rest meanwhile.
+    images_dialog: bool,
+    /// The image being arranged, by index.
+    selected_image: Option<usize>,
+    /// An image file being picked.
+    image_pick: Option<ImagePick>,
+    /// The images as egui textures, by path, with the file generation they show.
+    image_textures: std::collections::HashMap<String, (u64, egui::TextureHandle)>,
     /// A native text dialog that is open on a phone.
     pending_prompt: Option<(PromptTarget, platform::Prompt)>,
     #[cfg(not(target_os = "android"))]
@@ -160,6 +179,10 @@ impl App {
             stream_dialog: None,
             overlay_dialog: None,
             picture_dialog: false,
+            images_dialog: false,
+            selected_image: None,
+            image_pick: None,
+            image_textures: Default::default(),
             pending_prompt: None,
             #[cfg(not(target_os = "android"))]
             folder_pick: None,
@@ -421,7 +444,7 @@ impl App {
     }
 
     fn dialog_open(&self) -> bool {
-        self.stream_dialog.is_some() || self.overlay_dialog.is_some() || self.picture_dialog
+        self.stream_dialog.is_some() || self.overlay_dialog.is_some() || self.picture_dialog || self.images_dialog
     }
 
     /// Shows or hides the OSD on screen. With nothing to show yet the
@@ -653,6 +676,11 @@ impl App {
                 self.overlay_dialog = Some(config.overlay.clone());
                 ui.close();
             }
+            if ui.button(tr("Images…")).clicked() {
+                self.images_dialog = true;
+                self.selected_image = None;
+                ui.close();
+            }
         });
         // A phone app is always full screen and is left with the system's keys.
         if !platform::TOUCH {
@@ -730,6 +758,261 @@ impl App {
         } else {
             tr("Mouse wheel or keys 1–8 zoom.")
         });
+    }
+
+    /// Opens the file dialog (desktop) or the system's picker (phone).
+    fn start_image_pick(&mut self, ctx: &egui::Context) {
+        if self.image_pick.is_some() {
+            return;
+        }
+        if let Some(pick) = platform::pick_image() {
+            self.image_pick = Some(ImagePick::System(pick));
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let ctx = ctx.clone();
+            let spawned = std::thread::Builder::new().name("image-dialog".into()).spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Image")
+                    .add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file();
+                let _ = tx.send(picked);
+                ctx.request_repaint();
+            });
+            if spawned.is_ok() {
+                self.image_pick = Some(ImagePick::Dialog(rx));
+            }
+        }
+        #[cfg(target_os = "android")]
+        let _ = ctx;
+    }
+
+    /// A picked image joins the list, in the middle of the picture.
+    fn poll_image_pick(&mut self, config: &Config) {
+        let picked: Option<Option<String>> = match &self.image_pick {
+            None => return,
+            #[cfg(not(target_os = "android"))]
+            Some(ImagePick::Dialog(rx)) => match rx.try_recv() {
+                Ok(path) => Some(path.map(|p| p.to_string_lossy().into_owned())),
+                Err(crossbeam_channel::TryRecvError::Disconnected) => Some(None),
+                Err(crossbeam_channel::TryRecvError::Empty) => None,
+            },
+            Some(ImagePick::System(pick)) => match pick.poll() {
+                PromptState::Open => None,
+                PromptState::Cancelled => Some(None),
+                PromptState::Done(path) => Some(Some(path)),
+            },
+        };
+        let Some(picked) = picked else { return };
+        self.image_pick = None;
+        let Some(path) = picked else { return };
+        if images::load(std::path::Path::new(&path)).is_none() {
+            self.engine.shared.status.lock().unwrap().toast =
+                Some((Instant::now(), tr("Cannot read this image").to_owned()));
+            return;
+        }
+        let mut list = config.images.clone();
+        list.items.push(images::new_item(path));
+        self.selected_image = Some(list.items.len() - 1);
+        self.save_images(list);
+    }
+
+    fn save_images(&self, list: Images) {
+        if self.images_dialog {
+            // Saved when the dialog closes, shown everywhere at once.
+            self.engine.configure_live(|c| c.images = list);
+        } else {
+            self.engine.configure(|c| c.images = list);
+        }
+    }
+
+    /// While the dialog is open: a drag on an image moves it, the wheel or
+    /// two fingers over it resize it.
+    fn arrange_input(&mut self, ctx: &egui::Context, response: &egui::Response, picture: Rect, config: &Config) {
+        if !self.images_dialog || !self.have_picture || ctx.any_popup_open() {
+            return;
+        }
+        let mut list = config.images.clone();
+        let (hover, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_pressed()));
+        // The pointer over the dialog is the dialog's.
+        let hover = hover.filter(|_| response.hovered() || response.dragged());
+        if pressed && let Some(at) = hover {
+            self.selected_image = list.hit(picture, at).or(self.selected_image.filter(|_| !picture.contains(at)));
+        }
+        let hovered = hover.and_then(|at| list.hit(picture, at));
+        let Some(index) = self.selected_image.filter(|&i| i < list.items.len()) else {
+            if hovered.is_some() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            return;
+        };
+        let mut changed = false;
+        if response.dragged_by(egui::PointerButton::Primary) && ctx.input(|i| i.multi_touch().is_none()) {
+            list.items[index].shift(response.drag_delta() / picture.size());
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            changed = true;
+        } else if hovered.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        let points: f32 = ctx.input(|i| {
+            i.events
+                .iter()
+                .map(|e| match e {
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Point => delta.y,
+                        egui::MouseWheelUnit::Line => delta.y * 50.0,
+                        egui::MouseWheelUnit::Page => delta.y * picture.height(),
+                    },
+                    _ => 0.0,
+                })
+                .sum()
+        });
+        if points != 0.0 && hovered == Some(index) {
+            list.items[index].resize(zoom::wheel_factor(points));
+            changed = true;
+        }
+        if let Some(touch) = ctx.input(|i| i.multi_touch()) {
+            list.items[index].resize(touch.zoom_delta);
+            list.items[index].shift(touch.translation_delta / picture.size());
+            changed = true;
+        }
+        if changed {
+            self.engine.configure_live(|c| c.images = list);
+        }
+    }
+
+    /// The user's images over the picture; the one being arranged outlined.
+    fn draw_images(&mut self, painter: &egui::Painter, picture: Rect, config: &Config) {
+        if !self.have_picture || !(config.images.show || self.images_dialog) {
+            return;
+        }
+        let painter = painter.with_clip_rect(picture);
+        let mut used = Vec::new();
+        for (index, item) in config.images.items.iter().enumerate() {
+            if !item.show && !self.images_dialog {
+                continue;
+            }
+            let Some(image) = images::load(std::path::Path::new(&item.path)) else { continue };
+            let entry = self.image_textures.get(&item.path).filter(|(generation, _)| *generation == image.generation);
+            let texture = match entry {
+                Some((_, texture)) => texture.id(),
+                None => {
+                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width, image.height],
+                        bytemuck::cast_slice(&image.rgba),
+                    );
+                    let handle = painter.ctx().load_texture(format!("image:{}", item.path), color, TextureOptions::LINEAR);
+                    let id = handle.id();
+                    self.image_textures.insert(item.path.clone(), (image.generation, handle));
+                    id
+                }
+            };
+            used.push(item.path.clone());
+            let rect = item.rect(picture, [image.width, image.height]);
+            let opacity = if item.show { item.opacity.clamp(0.0, 100.0) / 100.0 } else { 0.25 };
+            let tint = Color32::from_white_alpha((opacity * 255.0).round() as u8);
+            painter.image(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint);
+            if self.images_dialog && self.selected_image == Some(index) {
+                painter.rect_stroke(rect, 0.0, Stroke::new(2.0, AMBER), StrokeKind::Outside);
+            }
+        }
+        if !self.images_dialog {
+            self.image_textures.retain(|path, _| used.contains(path));
+        }
+    }
+
+    /// The list of images, where they show, and adding or removing them.
+    /// Changes show at once; the settings file is written when it closes.
+    fn images_dialog(&mut self, ctx: &egui::Context, config: &Config) {
+        if !self.images_dialog {
+            return;
+        }
+        let mut list = config.images.clone();
+        let mut done = false;
+        let mut add = false;
+        let mut remove = None;
+        let window = egui::Window::new(tr("Images")).title_bar(!platform::TOUCH).collapsible(false).resizable(false);
+        // Beside the picture rather than over its middle, where images go.
+        let window = if platform::TOUCH {
+            window.anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0))
+        } else {
+            window.default_pos(ctx.content_rect().right_top() + vec2(-330.0, 30.0))
+        };
+        window.show(ctx, |ui| {
+            ui.checkbox(&mut list.show, tr("Show on screen"));
+            ui.checkbox(&mut list.in_stream, tr("Show in the stream"));
+            ui.checkbox(&mut list.in_recordings, tr("Burn into recordings"))
+                .on_hover_text(tr("Recordings are then always re-encoded, also with Original quality."));
+            ui.separator();
+            if list.items.is_empty() {
+                ui.weak(tr("No images yet."));
+            }
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 260.0).max(80.0)).show(ui, |ui| {
+                for (index, item) in list.items.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut item.show, "");
+                        let selected = self.selected_image == Some(index);
+                        let mut name = item.name();
+                        if name.chars().count() > 22 {
+                            name = name.chars().take(21).collect::<String>() + "…";
+                        }
+                        if ui.selectable_label(selected, name).clicked() {
+                            self.selected_image = Some(index);
+                        }
+                        if images::load(std::path::Path::new(&item.path)).is_none() {
+                            ui.colored_label(AMBER, tr("cannot read"));
+                        }
+                    });
+                    if self.selected_image == Some(index) {
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Opacity"));
+                            ui.add(egui::Slider::new(&mut item.opacity, 0.0..=100.0).step_by(1.0).suffix(" %"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Size"));
+                            let mut percent = item.width * 100.0;
+                            let slider = egui::Slider::new(&mut percent, images::MIN_WIDTH * 100.0..=images::MAX_WIDTH * 100.0)
+                                .step_by(0.5)
+                                .suffix(" %");
+                            if ui.add(slider).changed() {
+                                item.width = percent / 100.0;
+                            }
+                            if ui.button(tr("Remove")).clicked() {
+                                remove = Some(index);
+                            }
+                        });
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.weak(if platform::TOUCH {
+                tr("Drag an image to move it, two fingers resize it.")
+            } else {
+                tr("Drag an image on the picture to move it; the mouse wheel over it changes its size.")
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                add = ui.add_enabled(self.image_pick.is_none(), egui::Button::new(tr("Add image…"))).clicked();
+                done = ui.button(tr("Done")).clicked();
+            });
+        });
+        if let Some(index) = remove {
+            list.items.remove(index);
+            self.selected_image = None;
+        }
+        if list != config.images {
+            self.engine.configure_live(|c| c.images = list);
+        }
+        if add {
+            self.start_image_pick(ctx);
+        }
+        if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.engine.save_config();
+            self.images_dialog = false;
+            self.selected_image = None;
+        }
     }
 
     /// Takes the answer of a native text dialog into the dialog it was for.
@@ -1317,6 +1600,7 @@ impl eframe::App for App {
         #[cfg(not(target_os = "android"))]
         self.poll_folder_pick();
         self.poll_prompt();
+        self.poll_image_pick(&config);
         self.shortcuts(&ctx, &status, &config);
 
         let rect = ui.max_rect();
@@ -1370,6 +1654,10 @@ impl eframe::App for App {
                 );
             }
         }
+        self.arrange_input(&ctx, &response, picture, &config);
+        // Read again: arranging may have moved an image this frame.
+        let config = if self.images_dialog { self.engine.shared.config.lock().unwrap().clone() } else { config };
+        self.draw_images(&painter, picture, &config);
         self.track_mouse(&ctx, picture);
         // The badge being edited is shown as it is typed.
         let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
@@ -1392,6 +1680,7 @@ impl eframe::App for App {
         self.stream_dialog(&ctx);
         self.overlay_dialog(&ctx);
         self.picture_dialog(&ctx, &config);
+        self.images_dialog(&ctx, &config);
 
         // Hide the pointer over a full-screen picture once it rests.
         let moved = ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down());

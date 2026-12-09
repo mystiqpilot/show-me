@@ -83,6 +83,42 @@ impl Prompt {
     }
 }
 
+/// An image file being picked with the system's own picker (Android). The
+/// answer is a copy in the app's folder, since the picker gives only a
+/// content address the app may lose access to.
+pub struct ImagePick(#[allow(dead_code)] i32);
+
+/// Opens the system's image picker. `None` where there is none; a desktop
+/// uses its file dialog instead.
+pub fn pick_image() -> Option<ImagePick> {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static NEXT: AtomicI32 = AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        android::call_void_int("pickImage", id).then_some(ImagePick(id))
+    }
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
+impl ImagePick {
+    /// `Done` with the copied file's path.
+    pub fn poll(&self) -> PromptState {
+        #[cfg(target_os = "android")]
+        {
+            // "T<path>" when picked and copied, "C" when not, nothing while open.
+            match android::call_string("takeImagePick", self.0) {
+                Some(answer) if answer.starts_with('T') => PromptState::Done(answer[1..].to_owned()),
+                Some(_) => PromptState::Cancelled,
+                None => PromptState::Open,
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        PromptState::Cancelled
+    }
+}
+
 /// Calls into `MainActivity`. Every method named here exists there with the
 /// same name; a failed call is logged and reads as "nothing".
 #[cfg(target_os = "android")]
@@ -130,6 +166,15 @@ pub mod android {
             env.call_method(activity, name, &signature, &values)?;
             Ok(())
         });
+    }
+
+    /// `void name(int)`; false when the call failed.
+    pub fn call_void_int(name: &str, arg: i32) -> bool {
+        with_activity(|env, activity| {
+            env.call_method(activity, name, "(I)V", &[JValue::Int(arg)])?;
+            Ok(())
+        })
+        .is_some()
     }
 
     /// `int name(String)`.

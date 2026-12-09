@@ -25,6 +25,8 @@ required-features = ["lab"]
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
 egui = { version = "0.37", default-features = false, features = ["bytemuck", "default_fonts"] }
 zune-jpeg = "0.5"
+# The user's overlay images; already in the tree through eframe for PNG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 yuv = "0.8"
 crossbeam-channel = "0.5"
 serde = { version = "1", features = ["derive"] }

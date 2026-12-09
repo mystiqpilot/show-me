@@ -215,6 +215,8 @@ pub struct Config {
     /// Wheel zoom: how it follows the pointer, and whether the stream and
     /// recordings show it.
     pub zoom: crate::zoom::Settings,
+    /// The user's own images over the picture and where they show.
+    pub images: crate::images::Images,
 }
 
 impl Default for Config {
@@ -244,6 +246,7 @@ impl Default for Config {
             look: Look::default(),
             shader: String::new(),
             zoom: crate::zoom::Settings::default(),
+            images: crate::images::Images::default(),
         }
     }
 }

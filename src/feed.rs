@@ -26,6 +26,7 @@ use crate::effect::Headless;
 use crate::ffmpeg::Feeder;
 use crate::osd;
 use crate::shader::{Compiled, Mouse};
+use crate::images;
 use crate::zoom;
 
 /// Without a new picture for this long the picture counts as frozen: the
@@ -39,6 +40,8 @@ pub struct Inputs {
     pub mouse: Mouse,
     /// The window's zoom, when this output carries it.
     pub zoom: zoom::Shown,
+    /// The user's images this output shows.
+    pub images: Vec<images::Item>,
 }
 
 struct Slot {
@@ -114,6 +117,7 @@ fn run(
     inputs: impl Fn() -> Inputs,
 ) {
     let mut painter = osd::Painter::default();
+    let mut image_painter = images::Painter::default();
     // Made when an effect is first wanted; `Err` once it proved impossible.
     let mut gpu: Option<Result<Headless, ()>> = None;
     // The last new picture with its capture time, and when it was last sent again.
@@ -176,6 +180,10 @@ fn run(
         // Zoomed after the effect and before the OSD, as in the window.
         if let Some(zoomed) = zoom::apply(&picture, &inputs.zoom) {
             picture = Arc::new(zoomed);
+        }
+        // The user's images over it, under the OSD.
+        if let Some(with_images) = image_painter.paint(&picture, &inputs.images) {
+            picture = Arc::new(with_images);
         }
         let (w, h, data) = painter.nv12(&picture, &inputs.overlay, now, frozen);
         drop(picture);

@@ -336,7 +336,7 @@ struct Recording {
     copy: bool,
     /// This recording is already the second try after an encoder failure.
     retried: bool,
-    /// The OSD or the zoom is painted into the frames: they come from the
+    /// The OSD, the zoom or the user's images are painted into the frames: they come from the
     /// decoded pictures through a feed, not from the camera.
     fed: bool,
     /// Writes the OSD as a subtitle file next to the video; stops when dropped.
@@ -796,7 +796,7 @@ impl Worker {
             && !overlay::items(overlay, chrono::Local::now().naive_local()).is_empty();
         // The zoom is wanted in recordings: they then take the window's
         // pictures through a feed too, whether zoomed yet or not.
-        let fed = burnt_in || config.zoom.in_recordings;
+        let fed = burnt_in || config.zoom.in_recordings || !config.images.for_output(config.images.in_recordings).is_empty();
         let (width, height) = (video.width & !1, video.height & !1);
         let video = if fed { VideoIn { fmt: PixFmt::Nv12, width, height, ..video } } else { video };
         let copy = !fed && config.quality == Quality::Original && video.fmt == PixFmt::Mjpeg;
@@ -820,8 +820,9 @@ impl Worker {
                         let mut overlay = config.overlay.clone();
                         overlay.show = burnt_in && overlay.in_recordings;
                         let zoom = if config.zoom.in_recordings { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
+                        let images = config.images.for_output(config.images.in_recordings);
                         // Recordings keep the camera's picture: no effect.
-                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default(), zoom }
+                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default(), zoom, images }
                     });
                     self.shared.feeds.lock().unwrap().record = Some(feed);
                 }
@@ -902,11 +903,14 @@ impl Worker {
                 let feed = Feed::start(sink.feeder(), width, height, rate, false, move || {
                     let mut overlay = shared.config.lock().unwrap().overlay.clone();
                     overlay.show = overlay.in_stream;
-                    let in_stream = shared.config.lock().unwrap().zoom.in_stream;
+                    let (in_stream, images) = {
+                        let config = shared.config.lock().unwrap();
+                        (config.zoom.in_stream, config.images.for_output(config.images.in_stream))
+                    };
                     let zoom = if in_stream { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
                     let shader = shared.shader.lock().unwrap().clone();
                     let mouse = *shared.mouse.lock().unwrap();
-                    feed::Inputs { overlay, shader, mouse, zoom }
+                    feed::Inputs { overlay, shader, mouse, zoom, images }
                 });
                 self.shared.feeds.lock().unwrap().stream = Some(feed);
                 self.stream = Some(sink);
