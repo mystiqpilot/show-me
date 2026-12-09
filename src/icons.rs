@@ -75,7 +75,7 @@ mod tests {
         fonts.families.insert(FontFamily::Proportional, Vec::new());
         add_font(&mut fonts);
         ctx.set_fonts(fonts);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let font = egui::FontId::proportional(14.0);
         ctx.fonts_mut(|f| {
             assert!(!f.has_glyph(&font, 'A'), "the check must see a missing glyph");

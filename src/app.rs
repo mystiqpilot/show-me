@@ -11,7 +11,7 @@ use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, 
 
 use crate::config::{Aspect, AutoRecord, Clock, Config, Corner, Overlay, Quality};
 use crate::effect::Effect;
-use crate::engine::{Cmd, Engine, Status, StreamState, VideoFrame};
+use crate::engine::{self, Cmd, Engine, Status, StreamState, VideoFrame};
 use crate::feed::FREEZE_AFTER;
 use crate::i18n::{self, Lang, tr};
 use crate::icons;
@@ -20,12 +20,27 @@ use crate::look::{Look, Palette};
 use crate::overlay;
 use crate::platform::{self, PromptState};
 use crate::titlebar::{self, StreamMark, clock};
+use crate::zoom::{self, Shown, View};
 
 const TOAST_TIME: Duration = Duration::from_secs(4);
 const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(2500);
 const RED: Color32 = Color32::from_rgb(235, 60, 50);
 const AMBER: Color32 = Color32::from_rgb(255, 176, 46);
 const LIVE_GREEN: Color32 = Color32::from_rgb(120, 230, 120);
+/// How long the zoom strength shows after it changed.
+const ZOOM_NOTE_TIME: Duration = Duration::from_millis(1200);
+/// Keys 1 to 8 pick that zoom strength, 0 goes back to 1x.
+const ZOOM_KEYS: [(Key, f32); 9] = [
+    (Key::Num0, 1.0),
+    (Key::Num1, 1.0),
+    (Key::Num2, 2.0),
+    (Key::Num3, 3.0),
+    (Key::Num4, 4.0),
+    (Key::Num5, 5.0),
+    (Key::Num6, 6.0),
+    (Key::Num7, 7.0),
+    (Key::Num8, 8.0),
+];
 
 /// Bitrates offered in the menu, kbit/s; 1500 is the default (the stream lab's
 /// pick for links that slow down), others go through the dialog.
@@ -62,6 +77,10 @@ struct WindowState {
     /// A press on a frameless window's edge started a resize; no drag
     /// until the button is up again.
     resizing: bool,
+    /// A move or resize was handed to the system, which keeps the button's
+    /// release from the app: egui is told the button went up, or it would
+    /// take the next press for the same drag (no new move, a stray pan).
+    release_owed: bool,
 }
 
 pub struct App {
@@ -84,6 +103,12 @@ pub struct App {
     showing_effect: bool,
     /// Capture-to-draw delay, smoothed, in milliseconds.
     latency_ms: f32,
+    /// The wheel zoom, the mode it was made in, and when its strength last changed.
+    zoom: View,
+    zoom_mode: zoom::Mode,
+    zoom_note: Option<Instant>,
+    /// What the window shows of the picture this frame.
+    shown: Shown,
     last_pointer_move: Instant,
     stream_dialog: Option<StreamDraft>,
     /// The badge being edited; shown live on the picture until "Done".
@@ -111,6 +136,7 @@ impl App {
                 frameless: config.frameless,
                 on_top: config.always_on_top,
                 resizing: false,
+                release_owed: false,
             }
         };
         App {
@@ -126,6 +152,10 @@ impl App {
             effect_texture: None,
             showing_effect: false,
             latency_ms: 0.0,
+            zoom: View::default(),
+            zoom_mode: zoom::Mode::default(),
+            zoom_note: None,
+            shown: Shown::Whole,
             last_pointer_move: Instant::now(),
             stream_dialog: None,
             overlay_dialog: None,
@@ -212,9 +242,14 @@ impl App {
         let (pos, down, pressed) =
             ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.pointer.primary_pressed()));
         let [w, h] = self.picture_size.map(|v| v as f32);
+        let crop = match self.shown {
+            Shown::Crop(crop) => crop,
+            _ => Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        };
         let to_pixels = |p: Pos2| {
-            let r = (p - picture.min) / picture.size();
-            (r.x.clamp(0.0, 1.0) * w, r.y.clamp(0.0, 1.0) * h)
+            let r = ((p - picture.min) / picture.size()).clamp(Vec2::ZERO, Vec2::splat(1.0));
+            let r = crop.min + r * crop.size();
+            (r.x * w, r.y * h)
         };
         let mut mouse = self.engine.shared.mouse.lock().unwrap();
         let Some(pos) = pos else {
@@ -239,7 +274,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!now));
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context, config: &Config) {
+    fn shortcuts(&mut self, ctx: &egui::Context, status: &Status, config: &Config) {
         if ctx.egui_wants_keyboard_input() || self.dialog_open() {
             return;
         }
@@ -256,6 +291,9 @@ impl App {
         if pressed(Key::S) {
             self.engine.send(Cmd::Split);
         }
+        if pressed(Key::L) {
+            self.toggle_stream(status, config);
+        }
         if pressed(Key::I) {
             let show = !config.show_stats;
             self.engine.configure(|c| c.show_stats = show);
@@ -270,6 +308,115 @@ impl App {
         if pressed(Key::B) && !platform::TOUCH {
             let frameless = !config.frameless;
             self.engine.configure(|c| c.frameless = frameless);
+        }
+    }
+
+    /// Starts or stops the stream. With no server set yet, its settings
+    /// open instead, so the key and the menu never fail without a word.
+    fn toggle_stream(&mut self, status: &Status, config: &Config) {
+        let off = status.stream == StreamState::Off;
+        if needs_stream_settings(off, status.ffmpeg_found, &config.stream_url) {
+            self.open_stream_dialog(config);
+        } else {
+            self.engine.send(Cmd::ToggleStream);
+        }
+    }
+
+    fn open_stream_dialog(&mut self, config: &Config) {
+        self.stream_dialog =
+            Some(StreamDraft { url: config.stream_url.clone(), key: config.stream_key.clone(), kbps: config.stream_kbps });
+    }
+
+    /// The zoom mode in use: a phone has pinch and drag only.
+    fn zoom_mode(config: &Config) -> zoom::Mode {
+        if platform::TOUCH { zoom::Mode::Drag } else { config.zoom.mode }
+    }
+
+    /// Whether a left drag on the picture moves the zoomed picture (instead
+    /// of a frameless window).
+    fn drag_pans(&self, ctx: &egui::Context, config: &Config) -> bool {
+        let ctrl = ctx.input(|i| i.modifiers.ctrl);
+        drag_pans(Self::zoom_mode(config), self.zoom.zoomed(), config.frameless && !platform::TOUCH, ctrl)
+    }
+
+    /// Wheel, number keys, pinch and drag on the picture, placed at
+    /// `picture`. Sets what the window (and the stream, if asked) shows.
+    fn zoom_input(&mut self, ctx: &egui::Context, response: &egui::Response, picture: Rect, config: &Config) {
+        let mode = Self::zoom_mode(config);
+        if mode != self.zoom_mode {
+            self.zoom = View::default();
+            self.zoom_mode = mode;
+        }
+        let before = self.zoom.scale;
+        let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|p| picture.contains(*p));
+        let fraction = |p: Pos2| ((p - picture.min) / picture.size()).to_pos2();
+        let at = hover.map_or(pos2(0.5, 0.5), fraction);
+        let free = self.have_picture && !self.dialog_open() && !ctx.any_popup_open();
+        if free && hover.is_some() {
+            let points: f32 = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                            egui::MouseWheelUnit::Point => delta.y,
+                            egui::MouseWheelUnit::Line => delta.y * 50.0,
+                            egui::MouseWheelUnit::Page => delta.y * picture.height(),
+                        },
+                        _ => 0.0,
+                    })
+                    .sum()
+            });
+            if points != 0.0 {
+                let factor = zoom::wheel_factor(points);
+                match mode {
+                    zoom::Mode::Drag => self.zoom.zoom_at(factor, at),
+                    _ => self.zoom.rescale(factor),
+                }
+            }
+        }
+        if free
+            && !ctx.egui_wants_keyboard_input()
+            && let Some(scale) = ctx.input(zoom_key)
+        {
+            match mode {
+                zoom::Mode::Drag => self.zoom.set_at(scale, at),
+                _ => self.zoom.rescale(scale / self.zoom.scale),
+            }
+        }
+        if free {
+            if let Some(touch) = ctx.input(|i| i.multi_touch()) {
+                self.zoom.zoom_at(touch.zoom_delta, fraction(touch.center_pos));
+                self.zoom.pan(touch.translation_delta / picture.size());
+            } else if response.dragged_by(egui::PointerButton::Primary) && self.drag_pans(ctx, config) {
+                #[cfg(not(target_os = "android"))]
+                let resizing = self.window.resizing;
+                #[cfg(target_os = "android")]
+                let resizing = false;
+                if !resizing {
+                    self.zoom.pan(response.drag_delta() / picture.size());
+                }
+            }
+        }
+        if !platform::TOUCH && free && hover.is_some() && self.drag_pans(ctx, config) {
+            let held = response.dragged_by(egui::PointerButton::Primary);
+            ctx.set_cursor_icon(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        if mode == zoom::Mode::Follow
+            && let Some(p) = hover
+        {
+            self.zoom.follow(fraction(p));
+        }
+        if self.zoom.scale != before {
+            self.zoom_note = Some(Instant::now());
+        }
+        self.shown = match mode {
+            _ if !self.zoom.zoomed() || !self.have_picture => Shown::Whole,
+            zoom::Mode::Drag | zoom::Mode::Follow => Shown::Crop(self.zoom.crop()),
+            zoom::Mode::Lens => hover.map_or(Shown::Whole, |p| Shown::Lens { at: fraction(p), scale: self.zoom.scale }),
+        };
+        let mut shared = self.engine.shared.zoom.lock().unwrap();
+        if *shared != self.shown {
+            *shared = self.shown;
         }
     }
 
@@ -380,17 +527,13 @@ impl App {
         let streaming = status.stream != StreamState::Off;
         let (glyph, label) =
             if streaming { (icons::STOP_CIRCLE, tr("Stop streaming")) } else { (icons::BROADCAST, tr("Start streaming")) };
-        if ui.add_enabled(status.ffmpeg_found, egui::Button::new(row(glyph, label))).clicked() {
-            self.engine.send(Cmd::ToggleStream);
+        if ui.add_enabled(status.ffmpeg_found, menu_item(row(glyph, label), "L")).clicked() {
+            self.toggle_stream(status, config);
             ui.close();
         }
         ui.menu_button(row(icons::SLIDERS, tr("Stream settings")), |ui| {
             if ui.button(tr("Server and key…")).clicked() {
-                self.stream_dialog = Some(StreamDraft {
-                    url: config.stream_url.clone(),
-                    key: config.stream_key.clone(),
-                    kbps: config.stream_kbps,
-                });
+                self.open_stream_dialog(config);
                 ui.close();
             }
             ui.separator();
@@ -495,6 +638,7 @@ impl App {
                     }
                 }
             });
+            ui.menu_button(tr("Zoom"), |ui| self.zoom_menu(ui, config));
         });
         // Submenus keep the menu short enough for a small window.
         ui.menu_button(row(icons::BADGE, tr("Overlay")), |ui| {
@@ -546,6 +690,46 @@ impl App {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+    }
+
+    fn zoom_menu(&mut self, ui: &mut egui::Ui, config: &Config) {
+        if !platform::TOUCH {
+            let modes = [
+                (zoom::Mode::Drag, tr("Drag to move")),
+                (zoom::Mode::Follow, tr("Follows the pointer")),
+                (zoom::Mode::Lens, tr("Magnifier lens")),
+            ];
+            for (mode, text) in modes {
+                if ui.radio(config.zoom.mode == mode, text).clicked() {
+                    self.engine.configure(|c| c.zoom.mode = mode);
+                    ui.close();
+                }
+            }
+            ui.separator();
+        }
+        let mut in_stream = config.zoom.in_stream;
+        if ui.checkbox(&mut in_stream, tr("Zoom in the stream")).clicked() {
+            self.engine.configure(|c| c.zoom.in_stream = in_stream);
+            ui.close();
+        }
+        let mut in_recordings = config.zoom.in_recordings;
+        let check = ui
+            .checkbox(&mut in_recordings, tr("Zoom in recordings"))
+            .on_hover_text(tr("Recordings are then always re-encoded, also with Original quality."));
+        if check.clicked() {
+            self.engine.configure(|c| c.zoom.in_recordings = in_recordings);
+            ui.close();
+        }
+        if ui.add_enabled(self.zoom.zoomed(), menu_item(tr("Reset zoom"), "0")).clicked() {
+            self.zoom = View::default();
+            self.zoom_note = Some(Instant::now());
+            ui.close();
+        }
+        ui.weak(if platform::TOUCH {
+            tr("Two fingers zoom, a drag moves the picture.")
+        } else {
+            tr("Mouse wheel or keys 1–8 zoom.")
+        });
     }
 
     /// Takes the answer of a native text dialog into the dialog it was for.
@@ -1033,7 +1217,8 @@ impl App {
     }
 
     /// A window without a frame is moved by dragging the picture and resized
-    /// at its edges, like a video player's.
+    /// at its edges, like a video player's. Zoomed in with the drag mode, a
+    /// drag moves the picture instead and Ctrl+drag the window.
     fn frameless_input(&mut self, ctx: &egui::Context, response: &egui::Response, config: &Config) {
         let (fullscreen, maximized, down, pressed, pos) = ctx.input(|i| {
             (
@@ -1060,10 +1245,15 @@ impl App {
                 log::debug!("window: resize by {direction:?}");
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
                 self.window.resizing = true;
+                self.window.release_owed = true;
             }
-        } else if response.drag_started_by(egui::PointerButton::Primary) && !self.window.resizing {
+        } else if response.drag_started_by(egui::PointerButton::Primary)
+            && !self.window.resizing
+            && !self.drag_pans(ctx, config)
+        {
             log::debug!("window: move");
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            self.window.release_owed = true;
         }
     }
 
@@ -1101,6 +1291,15 @@ impl eframe::App for App {
         false
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.window.release_owed) {
+            let (pos, modifiers) = ctx.input(|i| (i.pointer.latest_pos().unwrap_or_default(), i.modifiers));
+            let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers };
+            raw_input.events.insert(0, release);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let status = self.engine.shared.status.lock().unwrap().clone();
@@ -1118,7 +1317,7 @@ impl eframe::App for App {
         #[cfg(not(target_os = "android"))]
         self.poll_folder_pick();
         self.poll_prompt();
-        self.shortcuts(&ctx, &config);
+        self.shortcuts(&ctx, &status, &config);
 
         let rect = ui.max_rect();
         let response = ui.interact(rect, egui::Id::unique("video"), Sense::click_and_drag());
@@ -1132,14 +1331,20 @@ impl eframe::App for App {
         } else {
             self.texture.as_ref().map(|t| t.id())
         };
+        if self.have_picture {
+            let aspect = display_aspect(config.aspect, self.picture_size);
+            let width = rect.width().min(rect.height() * aspect);
+            picture = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
+        }
+        self.zoom_input(&ctx, &response, picture, &config);
         match (texture, self.have_picture) {
             (Some(texture), true) => {
-                let aspect = display_aspect(config.aspect, self.picture_size);
-                let width = rect.width().min(rect.height() * aspect);
-                let target = Rect::from_center_size(rect.center(), vec2(width, width / aspect));
-                let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                painter.image(texture, target, uv, Color32::WHITE);
-                picture = target;
+                let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                let uv = if let Shown::Crop(crop) = self.shown { crop } else { whole };
+                painter.image(texture, picture, uv, Color32::WHITE);
+                if let Shown::Lens { at, scale } = self.shown {
+                    draw_lens(&painter.with_clip_rect(picture), texture, picture, at, scale);
+                }
             }
             _ => {
                 let text = if !status.message.is_empty() {
@@ -1169,6 +1374,11 @@ impl eframe::App for App {
         // The badge being edited is shown as it is typed.
         let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
         self.overlays(&painter, rect, picture, &badges, &status, &config, frozen);
+        if let Some(when) = self.zoom_note.filter(|t| t.elapsed() < ZOOM_NOTE_TIME) {
+            let text = format!("{:.1}×", self.zoom.scale);
+            tag(&painter, Align2::RIGHT_BOTTOM, rect.max - vec2(12.0, 12.0), &text, Color32::WHITE, 16.0);
+            ctx.request_repaint_after(ZOOM_NOTE_TIME.saturating_sub(when.elapsed()));
+        }
         #[cfg(not(target_os = "android"))]
         self.frameless_input(&ctx, &response, &config);
 
@@ -1217,6 +1427,26 @@ fn palette_name(palette: Palette) -> &'static str {
         Palette::Arctic => tr("Arctic"),
         Palette::Sepia => tr("Sepia"),
     }
+}
+
+/// The zoom strength a number key pressed this frame asks for.
+fn zoom_key(input: &egui::InputState) -> Option<f32> {
+    ZOOM_KEYS.iter().find(|(key, _)| input.key_pressed(*key) && input.modifiers.is_none()).map(|&(_, scale)| scale)
+}
+
+/// Whether "start streaming" (`L` or the menu) opens the stream settings
+/// instead: no server is set yet. Stopping always works; without ffmpeg the
+/// engine says what is missing.
+fn needs_stream_settings(stream_off: bool, ffmpeg_found: bool, url: &str) -> bool {
+    stream_off && ffmpeg_found && !engine::stream_url_ok(url)
+}
+
+/// The rule between the zoom and a frameless window's move: a left drag pans
+/// only in the drag mode while zoomed in; in a frameless window Ctrl+drag
+/// then still moves the window. At 1x (and in the other modes) a drag moves
+/// the frameless window as always. Edges resize in every case (checked first).
+fn drag_pans(mode: zoom::Mode, zoomed: bool, frameless: bool, ctrl: bool) -> bool {
+    mode == zoom::Mode::Drag && zoomed && !(frameless && ctrl)
 }
 
 /// Width divided by height as the picture should be shown.
@@ -1288,6 +1518,27 @@ fn color_button(ui: &mut egui::Ui, value: &mut String, name: &str) {
     ui.label(name);
 }
 
+/// The magnifier lens: a circle at `at` (picture fractions) of the picture
+/// placed at `picture`, showing its surroundings `scale` times larger.
+fn draw_lens(painter: &egui::Painter, texture: egui::TextureId, picture: Rect, at: Pos2, scale: f32) {
+    const SIDES: u32 = 72;
+    let center = picture.min + at.to_vec2() * picture.size();
+    let radius = zoom::LENS_RADIUS * picture.height();
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let vertex = |pos: Pos2, uv: Pos2| egui::epaint::Vertex { pos, uv, color: Color32::WHITE };
+    mesh.vertices.push(vertex(center, at));
+    for side in 0..SIDES {
+        let angle = side as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let dir = vec2(angle.cos(), angle.sin());
+        mesh.vertices.push(vertex(center + dir * radius, at + dir * radius / scale / picture.size()));
+        mesh.indices.extend([0, side + 1, (side + 1) % SIDES + 1]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let ring = zoom::ring_width(picture.height());
+    let [r, g, b, _] = zoom::LENS_RING;
+    painter.circle_stroke(center, radius - ring / 2.0, Stroke::new(ring, Color32::from_rgb(r, g, b)));
+}
+
 /// Text on a dark rounded background; returns the area it took.
 fn tag(painter: &egui::Painter, anchor: Align2, at: Pos2, text: &str, color: Color32, size: f32) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
@@ -1300,6 +1551,62 @@ fn tag(painter: &egui::Painter, anchor: Align2, at: Pos2, text: &str, color: Col
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs one egui pass with `keys` pressed and returns what `zoom_key` saw.
+    fn zoom_key_for(keys: &[(Key, egui::Modifiers)]) -> Option<f32> {
+        let ctx = egui::Context::default();
+        let events = keys
+            .iter()
+            .flat_map(|&(key, modifiers)| {
+                let key = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+                [egui::Event::ModifiersChanged(modifiers), key]
+            })
+            .collect();
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut seen = None;
+        ctx.run_ui(input, |ui| seen = ui.input(zoom_key)).textures_delta.clear();
+        seen
+    }
+
+    #[test]
+    fn number_keys_pick_the_zoom() {
+        let none = egui::Modifiers::NONE;
+        assert_eq!(zoom_key_for(&[(Key::Num1, none)]), Some(1.0));
+        assert_eq!(zoom_key_for(&[(Key::Num4, none)]), Some(4.0));
+        assert_eq!(zoom_key_for(&[(Key::Num8, none)]), Some(8.0));
+        assert_eq!(zoom_key_for(&[(Key::Num0, none)]), Some(1.0));
+        assert_eq!(zoom_key_for(&[(Key::Num9, none)]), None);
+        assert_eq!(zoom_key_for(&[(Key::L, none)]), None);
+        // With a modifier the key is someone else's (Ctrl+1 and the like).
+        assert_eq!(zoom_key_for(&[(Key::Num2, egui::Modifiers::CTRL)]), None);
+        assert_eq!(zoom_key_for(&[]), None);
+    }
+
+    #[test]
+    fn stream_key_opens_the_settings_without_a_server() {
+        assert!(needs_stream_settings(true, true, ""));
+        assert!(needs_stream_settings(true, true, "  example.com/live "));
+        assert!(!needs_stream_settings(true, true, "rtmps://a.example/live2"));
+        assert!(!needs_stream_settings(true, true, " rtmp://127.0.0.1/live"));
+        // Stopping never opens anything; no ffmpeg is reported by the engine.
+        assert!(!needs_stream_settings(false, true, ""));
+        assert!(!needs_stream_settings(true, false, ""));
+    }
+
+    #[test]
+    fn a_drag_pans_only_when_zoomed_in_drag_mode() {
+        use zoom::Mode::*;
+        // At 1x a frameless window moves as before.
+        assert!(!drag_pans(Drag, false, true, false));
+        // Zoomed: the drag pans, Ctrl+drag moves the frameless window.
+        assert!(drag_pans(Drag, true, true, false));
+        assert!(!drag_pans(Drag, true, true, true));
+        // A framed window has nothing to move: Ctrl does not matter.
+        assert!(drag_pans(Drag, true, false, true));
+        // Follow and lens never pan by drag.
+        assert!(!drag_pans(Follow, true, true, false));
+        assert!(!drag_pans(Lens, true, false, false));
+    }
 
     #[test]
     fn analog_capture_sizes_are_shown_as_four_by_three() {

@@ -212,6 +212,9 @@ pub struct Config {
     pub look: Look,
     /// A custom effect after those: a file in the shaders folder; empty for none.
     pub shader: String,
+    /// Wheel zoom: how it follows the pointer, and whether the stream and
+    /// recordings show it.
+    pub zoom: crate::zoom::Settings,
 }
 
 impl Default for Config {
@@ -240,6 +243,7 @@ impl Default for Config {
             overlay: Overlay::default(),
             look: Look::default(),
             shader: String::new(),
+            zoom: crate::zoom::Settings::default(),
         }
     }
 }

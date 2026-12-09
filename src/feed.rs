@@ -11,7 +11,7 @@
 //!
 //! The stream always goes this way, so it shows what the window shows:
 //! brightness, contrast, thermal palette, the custom shader (run on a GPU
-//! device of the feed's own) and the OSD. A recording goes this way only
+//! device of the feed's own), the wheel zoom if asked and the OSD. A recording goes this way only
 //! when the OSD is to be burnt into it, and then takes the picture from
 //! before the adjustments, without the shader.
 
@@ -26,6 +26,7 @@ use crate::effect::Headless;
 use crate::ffmpeg::Feeder;
 use crate::osd;
 use crate::shader::{Compiled, Mouse};
+use crate::zoom;
 
 /// Without a new picture for this long the picture counts as frozen: the
 /// window marks it, a stream sends it again with a mark.
@@ -36,6 +37,8 @@ pub struct Inputs {
     pub overlay: Overlay,
     pub shader: Option<Arc<Compiled>>,
     pub mouse: Mouse,
+    /// The window's zoom, when this output carries it.
+    pub zoom: zoom::Shown,
 }
 
 struct Slot {
@@ -169,6 +172,10 @@ fn run(
             {
                 picture = Arc::new(done);
             }
+        }
+        // Zoomed after the effect and before the OSD, as in the window.
+        if let Some(zoomed) = zoom::apply(&picture, &inputs.zoom) {
+            picture = Arc::new(zoomed);
         }
         let (w, h, data) = painter.nv12(&picture, &inputs.overlay, now, frozen);
         drop(picture);

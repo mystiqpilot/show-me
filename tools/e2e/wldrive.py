@@ -6,6 +6,9 @@ held, so a window move or resize that the app hands to KWin ends at once.
 Input sent here goes through KWin itself, as a real mouse would.
 
     wldrive.py drag X Y DX DY     press at X, Y (screen pixels), move by DX, DY, let go
+    wldrive.py ctrldrag X Y DX DY the same with Ctrl held
+    wldrive.py move X Y           only move the pointer there
+    wldrive.py wheel X Y AMOUNT   the wheel at X, Y: negative turns it up (zoom in), 15 a step
     wldrive.py click X Y | rclick X Y | dclick X Y
     wldrive.py key CODE           a key by its evdev code (B 48, R 19, Esc 1)
 
@@ -16,6 +19,7 @@ import os, subprocess, sys, time
 PROTOCOL = "/usr/share/plasma-wayland-protocols/fake-input.xml"
 WAYLAND = "/usr/share/wayland/wayland.xml"
 BTN_LEFT, BTN_RIGHT = 0x110, 0x111
+KEY_LEFTCTRL = 29
 
 # The protocol's Python module, generated once next to the e2e results.
 gen = os.path.join(os.environ.get("SHOWME_E2E_OUT", "."), "wlproto")
@@ -61,13 +65,25 @@ if cmd == "key":
     sys.exit(0)
 x, y = args[0], args[1]
 to(x, y, 0.15)
-if cmd == "drag":
+if cmd in ("drag", "ctrldrag"):
     dx, dy = args[2], args[3]
+    if cmd == "ctrldrag":
+        fake.keyboard_key(KEY_LEFTCTRL, 1)
+        flush(0.1)
     button(BTN_LEFT, True, 0.1)
     for i in range(1, 21):
         to(x + dx * i / 20, y + dy * i / 20)
     flush(0.1)
     button(BTN_LEFT, False)
+    if cmd == "ctrldrag":
+        fake.keyboard_key(KEY_LEFTCTRL, 0)
+        flush()
+elif cmd == "wheel":
+    amount = args[2]
+    step = 15 if amount > 0 else -15
+    for _ in range(abs(amount) // 15):
+        fake.axis(0, float(step))
+        flush(0.03)
 elif cmd in ("click", "rclick", "dclick"):
     code = BTN_RIGHT if cmd == "rclick" else BTN_LEFT
     for _ in range(2 if cmd == "dclick" else 1):

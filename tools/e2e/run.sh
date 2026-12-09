@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -13,7 +13,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/e2e/$run"
 src="$root/target/e2e-src"
 bin="${SHOWME_E2E_BIN:-$root/target/release/show-me}"
-case "$run" in window*)
+case "$run" in window*|zoom*)
   # Without pywayland every move and resize silently does nothing.
   "${SHOWME_E2E_PYTHON:-python3}" -c 'import pywayland' 2>/dev/null \
     || { echo "the window runs need SHOWME_E2E_PYTHON set to a python with pywayland"; exit 2; } ;;
@@ -98,6 +98,25 @@ stream_kbps = 1500"; script='live:8,gone:8,live:600' ;;
 aspect = "16:9"'; xw="" ;;               # the picture fills the window: its box is the window
   window-x11) cfg='auto_record = "off"
 aspect = "16:9"' ;;
+  zoom)     rtmp_port=$(free_port)
+            cfg="auto_record = \"off\"
+aspect = \"16:9\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\""; xw=""
+            extra='
+[zoom]
+mode = "drag"' ;;
+  zoom-follow) cfg='auto_record = "off"
+aspect = "16:9"'; xw=""
+            extra='
+[zoom]
+mode = "follow"' ;;
+  zoom-lens) cfg='auto_record = "off"
+aspect = "16:9"'; xw=""
+            extra='
+[zoom]
+mode = "lens"
+in_recordings = true' ;;
   ukrainian) cfg='auto_record = "off"'; script='live:10,gone:600'
             locale='LANG=ru_RU.UTF-8' ;;   # Russian systems get Ukrainian too
   *) echo "unknown run"; exit 2 ;;
@@ -233,6 +252,49 @@ case "$run" in
     w key 19; sleep 1
     w dclick 550 350; sleep 1.5; box windowed > /dev/null   # and back
     kill -TERM \$app; wait \$app ;;
+  zoom)
+    # Drag mode in a frameless window: at 1x a drag moves the window, zoomed
+    # in it pans the picture and Ctrl+drag moves the window; 0 goes back.
+    # The stream (started with L) carries the zoom.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    "$bin" > app.log 2>&1 & app=\$!; sleep 3          # native Wayland
+    w key 38; sleep 1                                   # L: the stream starts
+    w key 48; sleep 1.5                                 # B: no frame
+    read x0 y0 x1 y1 < <(box start)
+    w drag \$(( (x0 + x1) / 2 )) \$(( (y0 + y1) / 2 )) -60 -40; sleep 1
+    read x0 y0 x1 y1 < <(box whole)                   # at 1x a drag moves the window
+    cx=\$(( (x0 + x1) / 2 )); cy=\$(( (y0 + y1) / 2 ))
+    w wheel \$(( x0 + (x1 - x0) / 4 )) \$(( y0 + (y1 - y0) / 4 )) -150; sleep 1.5
+    read x0 y0 x1 y1 < <(box wheel-zoomed)            # zoomed around the top left quarter
+    w drag \$cx \$cy 120 60; sleep 1
+    read x0 y0 x1 y1 < <(box panned)                  # the window must not have moved
+    w ctrldrag \$cx \$cy 80 40; sleep 1
+    read x0 y0 x1 y1 < <(box ctrl-moved)              # Ctrl+drag moved the window
+    cx=\$(( (x0 + x1) / 2 )); cy=\$(( (y0 + y1) / 2 ))
+    w move \$cx \$cy; w key 5; sleep 3; shot key-4x  # 4: 4x around the pointer
+    w key 11; sleep 1; shot reset                       # 0: back to 1x
+    w drag \$cx \$cy -100 -50; sleep 1
+    box moved-at-1x > /dev/null                         # at 1x the drag moves the window
+    w key 38; sleep 1                                   # L: the stream stops
+    kill -TERM \$app; wait \$app
+    wait \$server ;;
+  zoom-follow)
+    "$bin" > app.log 2>&1 & app=\$!; sleep 3
+    w key 38; sleep 1; shot stream-settings             # L without a server: its settings open
+    w key 1; sleep 1
+    read x0 y0 x1 y1 < <(box whole)
+    w move \$(( x0 + 20 )) \$(( y0 + 20 )); w key 4; sleep 1; shot follow-top-left   # 3x
+    w move \$(( x1 - 20 )) \$(( y1 - 20 )); sleep 1; shot follow-bottom-right
+    kill -TERM \$app; wait \$app ;;
+  zoom-lens)
+    "$bin" > app.log 2>&1 & app=\$!; sleep 3
+    read x0 y0 x1 y1 < <(box whole)
+    w move \$(( (x0 + x1) / 2 )) \$(( (y0 + y1) / 2 )); w key 4; sleep 0.5   # a 3x lens
+    w key 19; sleep 1; shot lens                        # R: the recording carries the lens
+    w move \$(( x0 + (x1 - x0) / 4 )) \$(( y0 + (y1 - y0) / 3 )); sleep 3; shot lens-moved
+    w key 19; sleep 1
+    kill -TERM \$app; wait \$app ;;
   ukrainian)
     start_x11; sleep 2; x title > title.txt
     x rclick 0.3 0.05; sleep 1; shot menu
@@ -277,6 +339,16 @@ fi
 if [ "$run" = overlay ]; then
   for f in "$out"/rec/*.m*; do
     ffmpeg -hide_banner -loglevel error -y -ss 2 -i "$f" -frames:v 1 "$out/frame-from-file.png"
+  done
+fi
+if [ "$run" = zoom ] && [ -s "$out/received.flv" ]; then
+  # The stream carried the zoom: one frame a second, to compare with the shots.
+  mkdir -p "$out/stream"
+  ffmpeg -hide_banner -loglevel error -y -i "$out/received.flv" -vf fps=1 "$out/stream/%02d.png"
+fi
+if [ "$run" = zoom-lens ]; then
+  for f in "$out"/rec/*.m*; do
+    ffmpeg -hide_banner -loglevel error -y -ss 2.5 -i "$f" -frames:v 1 "$out/frame-from-file.png"
   done
 fi
 if [ "$run" = unplug ] && [ -s "$out/received.flv" ]; then

@@ -24,6 +24,7 @@ use crate::look::Tables;
 use crate::overlay;
 use crate::shader;
 use crate::subtitles;
+use crate::zoom;
 use crate::signal::{Detector, Metrics};
 
 /// Wait before a lost stream is started again: short, because a satellite
@@ -98,6 +99,12 @@ struct SignalState {
     decode_ms: f32,
 }
 
+/// Whether a stream server is set: an `rtmp://` or `rtmps://` address.
+pub fn stream_url_ok(url: &str) -> bool {
+    let url = url.trim();
+    url.starts_with("rtmps://") || url.starts_with("rtmp://")
+}
+
 pub struct Shared {
     pub status: Mutex<Status>,
     pub config: Mutex<Config>,
@@ -113,6 +120,9 @@ pub struct Shared {
     pub shader: Mutex<Option<Arc<shader::Compiled>>>,
     /// The pointer for the effect's `iMouse`.
     pub mouse: Mutex<shader::Mouse>,
+    /// What part of the picture the window shows (wheel zoom), for the
+    /// stream and recordings that carry it.
+    pub zoom: Mutex<zoom::Shown>,
     shutdown: AtomicBool,
 }
 
@@ -146,6 +156,7 @@ impl Engine {
             feeds: Mutex::new(Feeds::default()),
             shader: Mutex::new(None),
             mouse: Mutex::new(shader::Mouse::default()),
+            zoom: Mutex::new(zoom::Shown::Whole),
             shutdown: AtomicBool::new(false),
         });
         let repaint: Repaint = Arc::new(repaint);
@@ -325,9 +336,9 @@ struct Recording {
     copy: bool,
     /// This recording is already the second try after an encoder failure.
     retried: bool,
-    /// The OSD is painted into the frames: they come from the decoded
-    /// pictures through a feed, not from the camera.
-    burnt_in: bool,
+    /// The OSD or the zoom is painted into the frames: they come from the
+    /// decoded pictures through a feed, not from the camera.
+    fed: bool,
     /// Writes the OSD as a subtitle file next to the video; stops when dropped.
     _subtitles: Option<subtitles::Writer>,
 }
@@ -651,9 +662,9 @@ impl Worker {
             self.status(|s| s.fps = fps);
         }
 
-        // The stream, and a recording with the OSD burnt in, take decoded
+        // The stream, and a recording with the OSD or zoom burnt in, take decoded
         // pictures from the decode thread instead.
-        if let Some(rec) = self.rec.as_ref().filter(|r| !r.burnt_in) {
+        if let Some(rec) = self.rec.as_ref().filter(|r| !r.fed) {
             rec.sink.push(&frame);
         }
     }
@@ -783,9 +794,12 @@ impl Worker {
         let burnt_in = overlay.in_recordings
             && overlay::scale(video.height as f32, &Overlay { show: true, ..overlay.clone() }).is_some()
             && !overlay::items(overlay, chrono::Local::now().naive_local()).is_empty();
+        // The zoom is wanted in recordings: they then take the window's
+        // pictures through a feed too, whether zoomed yet or not.
+        let fed = burnt_in || config.zoom.in_recordings;
         let (width, height) = (video.width & !1, video.height & !1);
-        let video = if burnt_in { VideoIn { fmt: PixFmt::Nv12, width, height, ..video } } else { video };
-        let copy = !burnt_in && config.quality == Quality::Original && video.fmt == PixFmt::Mjpeg;
+        let video = if fed { VideoIn { fmt: PixFmt::Nv12, width, height, ..video } } else { video };
+        let copy = !fed && config.quality == Quality::Original && video.fmt == PixFmt::Mjpeg;
         let to_mp4 = !copy && config.container == Container::Mp4;
         let stem = free_name(&dir, &chrono::Local::now().format("FPV_%Y-%m-%d_%H-%M-%S").to_string());
         let file = format!("{stem}.{}", if to_mp4 { "mp4" } else { "mkv" });
@@ -799,13 +813,15 @@ impl Worker {
         match Sink::spawn(&ffmpeg, spec, self.events_tx.clone()) {
             Ok(sink) => {
                 let since = Instant::now();
-                if burnt_in {
+                if fed {
                     let shared = self.shared.clone();
                     let feed = Feed::start(sink.feeder(), width, height, fps, true, move || {
-                        let mut overlay = shared.config.lock().unwrap().overlay.clone();
-                        overlay.show = overlay.in_recordings;
+                        let config = shared.config.lock().unwrap();
+                        let mut overlay = config.overlay.clone();
+                        overlay.show = burnt_in && overlay.in_recordings;
+                        let zoom = if config.zoom.in_recordings { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
                         // Recordings keep the camera's picture: no effect.
-                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default() }
+                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default(), zoom }
                     });
                     self.shared.feeds.lock().unwrap().record = Some(feed);
                 }
@@ -816,7 +832,7 @@ impl Worker {
                         subtitles::start(dir.join(format!("{stem}.ass")), overlay, width as usize, height as usize)
                     })
                     .flatten();
-                self.rec = Some(Recording { sink, since, copy, retried, burnt_in, _subtitles: subtitles });
+                self.rec = Some(Recording { sink, since, copy, retried, fed, _subtitles: subtitles });
                 self.status(|s| s.recording = Some(RecInfo { file, since }));
             }
             Err(e) => self.toast(tr("Cannot start ffmpeg: {why}").replace("{why}", &e.to_string())),
@@ -857,7 +873,7 @@ impl Worker {
             return give_up(self, ffmpeg::missing());
         };
         let url = config.stream_url.trim();
-        if !(url.starts_with("rtmps://") || url.starts_with("rtmp://")) {
+        if !stream_url_ok(url) {
             return give_up(self, tr("Set the stream server first: Stream settings → Server and key…"));
         }
         let key = config.stream_key.trim();
@@ -886,9 +902,11 @@ impl Worker {
                 let feed = Feed::start(sink.feeder(), width, height, rate, false, move || {
                     let mut overlay = shared.config.lock().unwrap().overlay.clone();
                     overlay.show = overlay.in_stream;
+                    let in_stream = shared.config.lock().unwrap().zoom.in_stream;
+                    let zoom = if in_stream { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
                     let shader = shared.shader.lock().unwrap().clone();
                     let mouse = *shared.mouse.lock().unwrap();
-                    feed::Inputs { overlay, shader, mouse }
+                    feed::Inputs { overlay, shader, mouse, zoom }
                 });
                 self.shared.feeds.lock().unwrap().stream = Some(feed);
                 self.stream = Some(sink);

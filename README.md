@@ -15,11 +15,13 @@ right-click menu (on a phone: touch and hold).
 | Full screen | `F11`, `F` or double-click; `Esc` leaves |
 | Record / stop | `R` |
 | Split: close this file, start the next without losing a frame | `S` |
+| Start / stop the stream (opens its settings while no server is set) | `L` |
+| Zoom | mouse wheel, or `1` … `8` for 1x … 8x; `0` back to 1x |
 | Statistics (format, real frame rate, delay, signal measures) | `I` |
 | Show / hide the overlay on screen | `O` |
 | Next thermal palette | `T` |
 | Window frame off / on | `B` |
-| Move a window without frame | drag with the left button; its edges resize it |
+| Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
 **The window says what is going on, the picture stays clean.** The title bar names the state
 first, then the app and its version: `● REC 01:15 · LIVE 00:30 — Show Me 0.3.0`. The window
@@ -34,6 +36,20 @@ compact mode does. Drag it anywhere with the left button, resize it at its edges
 right-click still opens the menu, double-click still switches full screen. *Always on top*
 (same menu) keeps it over other windows (not on Wayland, which does not let apps ask for it). *Fit window
 to picture* takes the black bars away.
+
+**Zoom**: the mouse wheel (or `1` … `8`) zooms into the picture up to 8x, `0` or *Picture →
+Zoom → Reset zoom* goes back. *Picture → Zoom* picks how it follows the mouse:
+
+- *Drag to move* (default): the wheel zooms around the pointer, dragging moves the zoomed
+  picture. In a window without frame a drag then moves the picture, not the window: `Ctrl`+drag
+  moves the window, and at 1x a drag moves it as always.
+- *Follows the pointer*: the zoomed picture follows the mouse; at an edge of the window you
+  see that edge of the picture.
+- *Magnifier lens*: a round lens at the pointer, the rest of the picture stays as it is.
+
+*Zoom in the stream* (on by default) sends viewers what the window shows; *Zoom in
+recordings* (off by default) does the same for recordings, which are then always re-encoded.
+On a phone two fingers zoom and a drag moves the zoomed picture.
 
 **When the device goes away** (cable pulled, receiver restarted), the last picture stays on
 screen with an amber outline and *Picture frozen for N s*, and the app picks the device up again
@@ -145,7 +161,8 @@ install -Dm644 show-me.desktop ~/.local/share/applications/show-me.desktop
 
 The same app with the receiver on the phone's USB port (OTG).
 
-- Touch and hold the picture for the menu; drag to scroll it. The phone's back and home keys
+- Touch and hold the picture for the menu; drag to scroll it. Two fingers zoom into the
+  picture, a drag then moves it. The phone's back and home keys
   leave the app.
 - Recordings go to `Movies/FPV` (Android 11 and newer) and appear in the gallery.
 - When the receiver is plugged in, Android asks once whether the app may use it. The camera
@@ -181,7 +198,9 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 `size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`, `clock`,
 `clock_position`, `in_stream`, `in_recordings`, `subtitles`). `radius` and `border` are in
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
-look. Brightness, contrast and palette are in a `[look]` table, the chosen shader in `shader`.
+look. Brightness, contrast and palette are in a `[look]` table, the chosen shader in `shader`,
+the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
+`in_recordings`).
 The window's place and size are kept by the app itself (`app.ron` in the user data folder).
 
 ## Build

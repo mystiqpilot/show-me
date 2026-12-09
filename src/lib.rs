@@ -25,6 +25,7 @@ mod signal;
 mod subtitles;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 mod titlebar;
+mod zoom;
 
 use eframe::egui;
 use eframe::wgpu::PresentMode;
