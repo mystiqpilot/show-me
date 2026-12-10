@@ -219,6 +219,8 @@ pub struct Config {
     pub images: crate::images::Images,
     /// Anti-haze for the screen and the stream.
     pub haze: crate::haze::Settings,
+    /// Focus assist: peaking on the picture, a sharpness meter in the window.
+    pub focus: crate::focus::Settings,
 }
 
 impl Default for Config {
@@ -250,6 +252,7 @@ impl Default for Config {
             zoom: crate::zoom::Settings::default(),
             images: crate::images::Images::default(),
             haze: crate::haze::Settings::default(),
+            focus: crate::focus::Settings::default(),
         }
     }
 }

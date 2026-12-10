@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -48,6 +48,15 @@ make_hazy() {
     -i "testsrc2=size=1280x720:rate=30" -frames:v 150 \
     -vf "lutrgb=r='val*0.4+170*0.6':g='val*0.4+180*0.6':b='val*0.4+190*0.6',noise=alls=3:allf=t" \
     -c:v mjpeg -q:v 3 -pix_fmt yuvj422p -huffman default -f mjpeg "$src/720p30-hazy.mjpeg"
+}
+
+# 720p30 MJPEG whose focus is turned: blurred for 4 s, sharp for 4 s, a
+# little soft for 4 s, then again.
+make_focus() {
+  [ -s "$src/720p30-focus.mjpeg" ] || ffmpeg -hide_banner -loglevel error -y -f lavfi \
+    -i "testsrc2=size=1280x720:rate=30" -frames:v 360 \
+    -vf "gblur=sigma=5:enable='lt(t,4)',gblur=sigma=1.2:enable='gte(t,8)'" \
+    -c:v mjpeg -q:v 3 -pix_fmt yuvj422p -huffman default -f mjpeg "$src/720p30-focus.mjpeg"
 }
 
 source=pattern; fps=30; script='live:600'; xw="--xwayland"; limit=60; extra=""
@@ -171,6 +180,14 @@ stream_key = \"testkey\""
             extra='
 [haze]
 strength = 0' ;;
+  focus)    make_focus; source="$src/720p30-focus.mjpeg"; rtmp_port=$(free_port)
+            cfg="auto_record = \"off\"
+aspect = \"16:9\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\""
+            extra='
+[focus]
+colour = "red"' ;;
   ukrainian) cfg='auto_record = "off"'; script='live:10,gone:600'
             locale='LANG=ru_RU.UTF-8' ;;   # Russian systems get Ukrainian too
   *) echo "unknown run"; exit 2 ;;
@@ -382,9 +399,24 @@ case "$run" in
     x key l; sleep 6; x key l; sleep 1                # the stream, at 100 %
     x rclick 0.3 0.05; sleep 1
     x move 0.344 0.668; sleep 0.7; x move 0.62 0.668; sleep 0.3
-    x move 0.62 0.797; sleep 1; shot haze-menu        # Picture > Anti-haze
+    x move 0.62 0.883; sleep 1; shot haze-menu        # Picture > Anti-haze
     x key Escape; sleep 0.3; x key Escape; sleep 0.3; x key Escape; sleep 0.5
     x key h; sleep 1.5; shot off                      # after 100 % comes off
+    x close; wait \$app
+    wait \$server ;;
+  focus)
+    # P turns focus assist on; the source's focus goes blurred, sharp, soft.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; x key p; sleep 1; shot blurred
+    x key l; sleep 3.5; shot sharp
+    x key l; sleep 3.5; shot soft
+    x click 0.15 0.9; sleep 1; shot best-reset          # a click on the meter
+    x rclick 0.3 0.05; sleep 1
+    x move 0.344 0.668; sleep 0.7; x move 0.62 0.668; sleep 0.3
+    x move 0.62 0.840; sleep 1; shot focus-menu        # Picture > Peaking colour
+    x key Escape; sleep 0.3; x key Escape; sleep 0.3; x key Escape; sleep 0.5
+    x key p; sleep 1; shot off
     x close; wait \$app
     wait \$server ;;
   ukrainian)
@@ -465,6 +497,21 @@ for name in ["hazy", "haze-50", "haze-100", "off", "frame-from-stream"]:
     w, h = im.size
     box = im.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
     print(f"spread {name}: {ImageStat.Stat(box).stddev[0]:.1f}")
+PY2
+fi
+if [ "$run" = focus ]; then
+  echo "--- meter"; grep -o 'focus: sharpness.*' "$out/app.log" | head -20
+  [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 2 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+  python3 - "$out" <<'PY2'
+import sys, os
+from PIL import Image
+out = sys.argv[1]
+for name in ["blurred", "sharp", "soft", "off", "frame-from-stream"]:
+    path = os.path.join(out, name + ".png")
+    if os.path.exists(path):
+        im = Image.open(path).convert("RGB")
+        red = sum(1 for r, g, b in im.getdata() if r > 220 and g < 60 and b < 60)
+        print(f"peaking pixels {name}: {red}")
 PY2
 fi
 if [ "$run" = unplug ] && [ -s "$out/received.flv" ]; then

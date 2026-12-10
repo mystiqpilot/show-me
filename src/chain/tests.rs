@@ -94,8 +94,8 @@ fn anti_haze_brings_the_contrast_back_on_the_gpu() {
     let Some(mut gpu) = gpu() else { return };
     let picture = hazy_card(320, 240);
     let mut estimator = crate::haze::Estimator::default();
-    let stats = Stats { generation: 1, haze: estimator.update(&picture, 0.8) };
-    let tools = Tools { haze: 0.8 };
+    let stats = Stats { generation: 1, haze: estimator.update(&picture, 0.8), focus: None };
+    let tools = Tools { haze: 0.8, ..Tools::default() };
     let out = gpu.process(&frame(&picture, tools, Some(&stats), None)).expect("runs");
     let (before, after) = (spread(&picture), spread(&out));
     assert!(after > before * 1.6, "spread {before} -> {after}");
@@ -105,4 +105,42 @@ fn anti_haze_brings_the_contrast_back_on_the_gpu() {
     assert!(gpu.process(&frame(&other, tools, Some(&stats), None)).is_none());
     // Without the tool, none either.
     assert!(gpu.process(&frame(&picture, Tools::default(), Some(&stats), None)).is_none());
+}
+
+/// Grey stripes on grey, sharp on the left half and blurred on the right.
+fn half_sharp(w: usize, h: usize) -> Picture {
+    let level = |x: usize| if (x / 8) % 2 == 0 { 60.0 } else { 200.0 };
+    let row: Vec<u8> = (0..w)
+        .map(|x| {
+            if x < w / 2 {
+                level(x) as u8
+            } else {
+                let (a, b) = (x.saturating_sub(4), (x + 4).min(w - 1));
+                ((a..=b).map(level).sum::<f32>() / (b - a + 1) as f32) as u8
+            }
+        })
+        .collect();
+    Picture { width: w, height: h, pixels: (0..w * h).map(|i| Color32::from_gray(row[i % w])).collect() }
+}
+
+#[test]
+fn peaking_paints_the_sharp_edges_only() {
+    let Some(mut gpu) = gpu() else { return };
+    let picture = half_sharp(256, 64);
+    let focus = crate::focus::measure(&picture, crate::focus::region(crate::zoom::Shown::Whole), 0.0);
+    let stats = Stats { generation: 1, haze: None, focus };
+    let tools = Tools { peaking: Some([1.0, 0.0, 0.0]), ..Tools::default() };
+    let out = gpu.process(&frame(&picture, tools, Some(&stats), None)).expect("runs");
+    let red = |range: std::ops::Range<usize>| {
+        out.pixels
+            .chunks(256)
+            .flat_map(|row| row[range.clone()].iter())
+            .filter(|p| p.r() > 200 && p.g() < 80 && p.b() < 80)
+            .count()
+    };
+    let (sharp, soft) = (red(4..124), red(132..252));
+    assert!(sharp > 1000, "sharp half: {sharp}");
+    assert!(soft < sharp / 20, "soft half: {soft}, sharp half: {sharp}");
+    // Away from the edges the picture is as it was.
+    assert_eq!(out.pixels[64 * 20 + 3], picture.pixels[64 * 20 + 3]);
 }

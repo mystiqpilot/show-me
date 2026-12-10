@@ -21,6 +21,7 @@ right-click menu (on a phone: touch and hold).
 | Show / hide the overlay on screen | `O` |
 | Next thermal palette | `T` |
 | Anti-haze: 25, 50, 75, 100 %, off | `H` |
+| Focus assist on / off | `P` |
 | Window frame off / on | `B` |
 | Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
@@ -107,8 +108,17 @@ red border. Where it goes:
 **Picture** (menu): *Picture settings…* (brightness, contrast, anti-haze strength), a *Thermal
 palette* that turns the picture into grey levels and colours them as thermal cameras do (White
 hot, Black hot, Ironbow, Rainbow, Rainbow HC, Lava, Arctic, Sepia; `T` steps through them), a
-custom *Shader* and *Anti-haze*. All of them change the window and the stream; **recordings
-keep the camera's own picture**.
+custom *Shader*, *Focus assist* with its *Peaking colour*, and *Anti-haze*. All of them change
+the window and the stream; **recordings keep the camera's own picture**.
+
+**Focus assist** (`P`): for setting a lens. The sharpest edges of the picture glow in a colour
+(peaking; red, yellow, green, cyan or white under *Picture → Peaking colour*), and a meter in the
+bottom left corner shows how sharp the middle of the picture is (the part between the four
+corner marks), against the best value seen: turn the lens until the bar is full and green.
+Zoom in to measure a smaller part. A click on the meter starts the best value over. The number
+counts edges above the picture's noise (Tenengrad), so it means something only against itself:
+it changes with the scene and the light. Peaking reaches the stream too; the meter stays in the
+window.
 
 **Anti-haze** (`H`, or *Picture → Anti-haze* with 25 to 100 %): for fog, haze and smoke. It
 first takes the veil off (the dark-channel prior: it estimates the haze's colour and how thick
@@ -237,7 +247,7 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 `clock_position`, `in_stream`, `in_recordings`, `subtitles`). `radius` and `border` are in
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
 look. Brightness, contrast and palette are in a `[look]` table, anti-haze in `[haze]`
-(`strength`, 0 to 100), the chosen shader in `shader`,
+(`strength`, 0 to 100), focus assist in `[focus]` (`on`, `colour`), the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
 `in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
 `[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as

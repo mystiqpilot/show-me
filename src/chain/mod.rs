@@ -1,5 +1,5 @@
 //! The picture's GPU work for one output: the built-in tools (anti-haze
-//! first) and the user's shader, as passes in one command buffer. The window
+//! first, focus peaking last) and the user's shader, as passes in one command buffer. The window
 //! runs a chain on its own device and shows the output; the stream's feed
 //! runs one on a device of its own (`Headless`) and reads the result back.
 //!
@@ -15,22 +15,26 @@ use crate::config::Config;
 use crate::decode::Picture;
 use crate::effect::{Effect, INPUT_FORMAT, OUTPUT_FORMAT};
 use crate::shader::{Compiled, Mouse};
-use passes::{HazeGpu, texture};
+use passes::{HazeGpu, Pass, texture};
+
+const PEAKING: &str = include_str!("peaking.wgsl");
 
 /// What the built-in tools are set to for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tools {
     /// Anti-haze strength, 0 (off) to 1.
     pub haze: f32,
+    /// Focus peaking in this colour.
+    pub peaking: Option<[f32; 3]>,
 }
 
 impl Tools {
     pub fn of(config: &Config) -> Tools {
-        Tools { haze: config.haze.amount() }
+        Tools { haze: config.haze.amount(), peaking: config.focus.on.then(|| config.focus.colour.rgb()) }
     }
 
     pub fn any(&self) -> bool {
-        self.haze > 0.0
+        self.haze > 0.0 || self.peaking.is_some()
     }
 }
 
@@ -58,6 +62,7 @@ struct Sized {
 enum Stage {
     Haze,
     Shader,
+    Peaking,
 }
 
 pub struct Chain {
@@ -66,6 +71,7 @@ pub struct Chain {
     sampler: wgpu::Sampler,
     sized: Option<Sized>,
     haze: Option<HazeGpu>,
+    peaking: Option<Pass>,
     effect: Option<Effect>,
     /// The shader generation that failed to build; not tried again.
     effect_failed: Option<u64>,
@@ -90,7 +96,7 @@ impl Chain {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Chain { float, sampler, sized: None, haze: None, effect: None, effect_failed: None, error: None, version: 0 }
+        Chain { float, sampler, sized: None, haze: None, peaking: None, effect: None, effect_failed: None, error: None, version: 0 }
     }
 
     /// Whether a frame with these settings needs the chain at all.
@@ -113,6 +119,9 @@ impl Chain {
             && self.effect_for(device, shader)
         {
             stages.push(Stage::Shader);
+        }
+        if frame.tools.peaking.is_some() {
+            stages.push(Stage::Peaking);
         }
         if stages.is_empty() {
             return None;
@@ -155,6 +164,18 @@ impl Chain {
                 Stage::Shader => {
                     let effect = self.effect.as_mut().expect("built above");
                     effect.encode(device, queue, &mut encoder, &source, &target, size, frame.ts, frame.mouse);
+                }
+                Stage::Peaking => {
+                    let colour = frame.tools.peaking.expect("checked above");
+                    // Until the first measurement, a middling edge.
+                    let threshold = frame
+                        .stats
+                        .and_then(|s| s.focus.as_ref())
+                        .filter(|f| (f.source.0 as u32, f.source.1 as u32) == size)
+                        .map_or(0.15, |f| f.threshold);
+                    let pass = self.peaking.get_or_insert_with(|| Pass::new(device, PEAKING, "peaking", 2, OUTPUT_FORMAT));
+                    let values = [[colour[0], colour[1], colour[2], threshold], [0.0, 0.0, width as f32, height as f32]];
+                    pass.draw(device, queue, &mut encoder, &self.sampler, &target, &[&source, &input], &values);
                 }
             }
             source = target;

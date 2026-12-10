@@ -14,6 +14,7 @@ mod effect;
 mod engine;
 mod feed;
 mod ffmpeg;
+mod focus;
 mod haze;
 mod i18n;
 mod images;

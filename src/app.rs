@@ -109,6 +109,10 @@ pub struct App {
     /// registered for.
     effect_texture: Option<(egui::TextureId, u64)>,
     showing_effect: bool,
+    /// Focus assist: the best sharpness since it was turned on (or the
+    /// meter was clicked), and the statistics generation last counted.
+    focus_best: f32,
+    focus_seen: u64,
     /// Capture-to-draw delay, smoothed, in milliseconds.
     latency_ms: f32,
     /// The wheel zoom, the mode it was made in, and when its strength last changed.
@@ -167,6 +171,8 @@ impl App {
             chain: None,
             effect_texture: None,
             showing_effect: false,
+            focus_best: 0.0,
+            focus_seen: 0,
             latency_ms: 0.0,
             zoom: View::default(),
             zoom_mode: zoom::Mode::default(),
@@ -325,6 +331,9 @@ impl App {
             let palette = config.look.palette.next();
             self.engine.configure(|c| c.look.palette = palette);
         }
+        if pressed(Key::P) {
+            self.toggle_focus(config);
+        }
         if pressed(Key::H) {
             let strength = config.haze.next();
             self.engine.configure(|c| c.haze.strength = strength);
@@ -344,6 +353,77 @@ impl App {
         } else {
             self.engine.send(Cmd::ToggleStream);
         }
+    }
+
+    fn toggle_focus(&mut self, config: &Config) {
+        let on = !config.focus.on;
+        self.focus_best = 0.0;
+        self.engine.configure(|c| c.focus.on = on);
+    }
+
+    /// Focus assist's meter, bottom left, and marks around the part it
+    /// measures. Returns the meter's area: a click there starts the best
+    /// value over.
+    fn draw_focus(&mut self, painter: &egui::Painter, picture: Rect, badges: &[Rect], config: &Config) -> Option<Rect> {
+        if !config.focus.on || !self.have_picture {
+            return None;
+        }
+        // The measured part is the middle of what the window shows.
+        let area = Rect::from_center_size(picture.center(), picture.size() * crate::focus::REGION);
+        let mark = 0.12 * area.width().min(area.height());
+        for (corner, dx, dy) in [
+            (area.left_top(), 1.0, 1.0),
+            (area.right_top(), -1.0, 1.0),
+            (area.left_bottom(), 1.0, -1.0),
+            (area.right_bottom(), -1.0, -1.0),
+        ] {
+            let line = [corner + vec2(dx * mark, 0.0), corner, corner + vec2(0.0, dy * mark)];
+            painter.line(line.to_vec(), Stroke::new(4.0, Color32::from_black_alpha(140)));
+            painter.line(line.to_vec(), Stroke::new(2.0, Color32::WHITE));
+        }
+
+        let stats = self.engine.shared.stats.lock().unwrap().clone();
+        let size = (self.picture_size[0], self.picture_size[1]);
+        let Some((generation, focus)) =
+            stats.and_then(|s| s.focus.filter(|f| f.source == size).map(|f| (s.generation, f)))
+        else {
+            return None;
+        };
+        if generation != self.focus_seen {
+            self.focus_seen = generation;
+            self.focus_best = self.focus_best.max(focus.sharpness);
+        }
+        let best = self.focus_best.max(1e-3);
+        let share = (focus.sharpness / best).clamp(0.0, 1.0);
+
+        let scale = if platform::TOUCH { 1.4 } else { 1.0 };
+        let font = FontId::proportional(14.0 * scale);
+        let text = format!("{}  {:.0}", tr("Focus"), focus.sharpness);
+        let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+        let best_text = tr("best {n}").replace("{n}", &format!("{best:.0}"));
+        let best_galley = painter.layout_no_wrap(best_text, FontId::proportional(12.0 * scale), Color32::from_gray(190));
+        let bar = vec2(200.0 * scale, 8.0 * scale);
+        let size = vec2(bar.x + 20.0, galley.size().y + bar.y + 22.0);
+        let mut meter = Rect::from_min_size(pos2(picture.min.x + 12.0, picture.max.y - 12.0 - size.y), size);
+        // Above an OSD badge in that corner.
+        for badge in badges {
+            if badge.expand(6.0).intersects(meter) {
+                meter = meter.translate(vec2(0.0, badge.min.y - 6.0 - meter.max.y));
+            }
+        }
+        painter.rect_filled(meter, 6.0, Color32::from_black_alpha(170));
+        painter.galley(meter.min + vec2(10.0, 6.0), galley.clone(), Color32::WHITE);
+        painter.galley(
+            pos2(meter.max.x - 10.0 - best_galley.size().x, meter.min.y + 6.0 + galley.size().y - best_galley.size().y),
+            best_galley,
+            Color32::from_gray(190),
+        );
+        let track = Rect::from_min_size(pos2(meter.min.x + 10.0, meter.max.y - 10.0 - bar.y), bar);
+        painter.rect_filled(track, 3.0, Color32::from_gray(60));
+        // Green within a few percent of the best: that is the focus to keep.
+        let colour = if share > 0.95 { Color32::from_rgb(60, 220, 90) } else { AMBER };
+        painter.rect_filled(Rect::from_min_size(track.min, vec2(bar.x * share, bar.y)), 3.0, colour);
+        Some(meter)
     }
 
     fn open_stream_dialog(&mut self, config: &Config) {
@@ -658,6 +738,21 @@ impl App {
                             let _ = std::fs::create_dir_all(&dir);
                             let _ = open::that_detached(&dir);
                         }
+                        ui.close();
+                    }
+                }
+            });
+            let label = if config.focus.on { tr("Focus assist: on") } else { tr("Focus assist") };
+            let button = egui::Button::selectable(config.focus.on, label);
+            let button = if platform::TOUCH { button } else { button.shortcut_text("P") };
+            if ui.add(button).clicked() {
+                self.toggle_focus(config);
+                ui.close();
+            }
+            ui.menu_button(tr("Peaking colour"), |ui| {
+                for colour in crate::focus::Colour::ALL {
+                    if ui.radio(config.focus.colour == colour, colour.label()).clicked() {
+                        self.engine.configure(|c| c.focus.colour = colour);
                         ui.close();
                     }
                 }
@@ -1684,6 +1779,12 @@ impl eframe::App for App {
         // The badge being edited is shown as it is typed.
         let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
         self.overlays(&painter, rect, picture, &badges, &status, &config, frozen);
+        let meter = self.draw_focus(&painter, picture, &badges, &config);
+        if let (Some(meter), true) = (meter, response.clicked())
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| meter.contains(p))
+        {
+            self.focus_best = 0.0;
+        }
         if let Some(when) = self.zoom_note.filter(|t| t.elapsed() < ZOOM_NOTE_TIME) {
             let text = format!("{:.1}×", self.zoom.scale);
             tag(&painter, Align2::RIGHT_BOTTOM, rect.max - vec2(12.0, 12.0), &text, Color32::WHITE, 16.0);
