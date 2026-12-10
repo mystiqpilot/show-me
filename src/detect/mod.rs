@@ -4,13 +4,16 @@
 //! thread left, so a slow model shows its boxes a little late and less
 //! often, but never slows the picture.
 //!
-//! ONNX Runtime is loaded when detection is first turned on, from beside
-//! the program (`tools/onnxruntime.sh` puts it there for builds, the
-//! release archives carry it) or from the system.
+//! ONNX Runtime is loaded when detection is first turned on, never before,
+//! from the program's own files (`tools/onnxruntime.sh` puts it there for
+//! builds, the release archives carry it) or from the system. Without
+//! detection the program loads nothing of it.
 
 mod hub;
 mod model;
 pub mod paint;
+#[cfg(windows)]
+mod vcruntime;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -137,13 +140,14 @@ fn runtime_paths() -> Vec<PathBuf> {
         }
         paths.push("libonnxruntime.so".into());
     }
-    // The release archives carry it: beside the program (Windows zips, the
-    // Linux tar.gz) or in `lib/show-me` next to `bin` (the AppImage, an
-    // install under /usr/local).
+    // The release archives carry it: in an `onnxruntime` folder with the
+    // C++ runtime it needs (Windows zips, see vcruntime.rs), beside the
+    // program (the Linux tar.gz) or in `lib/show-me` next to `bin` (the
+    // AppImage, an install under /usr/local).
     #[cfg(not(target_os = "android"))]
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
         #[cfg(windows)]
-        paths.push(dir.join("onnxruntime.dll"));
+        paths.extend([dir.join("onnxruntime").join("onnxruntime.dll"), dir.join("onnxruntime.dll")]);
         #[cfg(unix)]
         {
             paths.push(dir.join("libonnxruntime.so.1"));
@@ -166,6 +170,10 @@ fn runtime() -> Result<ort::environment::Environment, String> {
     for path in runtime_paths() {
         if path.is_absolute() && !path.exists() {
             continue;
+        }
+        #[cfg(windows)]
+        if let Some(dir) = path.parent().filter(|_| path.is_absolute()) {
+            vcruntime::prepare(dir);
         }
         match ort::init_from(&path) {
             Ok(builder) => {

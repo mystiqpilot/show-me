@@ -2,10 +2,11 @@
 # Fetches ONNX Runtime (MIT, Microsoft's official builds) for object
 # detection and puts its library where Show Me looks for it:
 #   linux    target/release/libonnxruntime.so.1   (beside the program)
-#   windows  target/x86_64-pc-windows-gnu/release/onnxruntime.dll
+#   windows  target/x86_64-pc-windows-gnu/release/onnxruntime/onnxruntime.dll
 #   android  android/app/src/main/jniLibs/<abi>/libonnxruntime.so (arm64-v8a, x86_64)
-#   vcruntime  the Visual C++ runtime DLLs onnxruntime.dll needs, beside it,
-#            from Microsoft's official redistributable (for the portable zip)
+#   vcruntime  the Visual C++ runtime DLLs onnxruntime.dll needs, in its folder,
+#            from Microsoft's official redistributable (for the portable zip;
+#            not beside show-me.exe, see src/detect/vcruntime.rs)
 # linux also leaves ONNX Runtime's LICENSE and ThirdPartyNotices.txt in
 # target/onnxruntime/ for the release files.
 # Without it the program runs as before and says detection needs it.
@@ -37,7 +38,7 @@ for target in "${@:-linux}"; do
     windows)
       f=$(fetch "https://github.com/microsoft/onnxruntime/releases/download/v$version/onnxruntime-win-x64-$version.zip" \
         aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127)
-      out=target/x86_64-pc-windows-gnu/release
+      out=target/x86_64-pc-windows-gnu/release/onnxruntime
       mkdir -p "$out"
       unzip -p "$f" "onnxruntime-win-x64-$version/lib/onnxruntime.dll" > "$out/onnxruntime.dll"
       echo "$out/onnxruntime.dll" ;;
@@ -64,7 +65,7 @@ for target in "${@:-linux}"; do
       tail -c +629953 "$f" > "$tmp/payload.cab"
       7z x -y -o"$tmp/cabs" "$tmp/payload.cab" >/dev/null
       7z x -y -o"$tmp/x64" "$tmp/cabs/a4" >/dev/null
-      out=target/x86_64-pc-windows-gnu/release
+      out=target/x86_64-pc-windows-gnu/release/onnxruntime
       mkdir -p "$out"
       for dll in vcruntime140 vcruntime140_1 msvcp140 msvcp140_1; do
         cp "$tmp/x64/$dll.dll_amd64" "$out/$dll.dll"

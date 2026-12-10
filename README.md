@@ -159,11 +159,13 @@ has its own licence: Ultralytics' YOLO models, for example, are AGPL-3.0.
 
 Detection runs on the processor on a thread of its own, always on the newest picture, so a slow
 model draws its boxes less often and a little late but never holds up the live picture. It
-needs ONNX Runtime, a library loaded when detection is first turned on. Every release file
-carries it (`onnxruntime.dll` beside the program on Windows, `libonnxruntime.so.1` beside it or
-in `lib/show-me` next to its `bin` folder on Linux, inside the APK on Android);
-`SHOWME_ONNXRUNTIME` names another copy, and one the system has is used last. Without it
-detection says so and the rest works as before. The model itself is not in the release files:
+needs ONNX Runtime, a library loaded only when detection is turned on: without detection the
+program loads nothing of it. Every release file carries it (`onnxruntime\onnxruntime.dll` on
+Windows, `libonnxruntime.so.1` beside the program or in `lib/show-me` next to its `bin` folder
+on Linux, inside the APK on Android); `SHOWME_ONNXRUNTIME` names another copy, and one the
+system has is used last. On Windows it needs the Microsoft Visual C++ runtime: the installed
+one when it is at least as new as the copy in the portable zip's `onnxruntime` folder, else that
+copy. Without them detection says so and the rest works as before. The model itself is not in the release files:
 it downloads the first time detection is turned on, once.
 
 **Shaders**: picture effects that run on the graphics card. They live in a `shaders` folder
@@ -207,8 +209,8 @@ picture itself does not need it.
   (`libpulse.so.0`), which desktop systems have, PipeWire ones too. With the `.tar.gz`
   package, install `ffmpeg` from the distribution.
 - Windows: the portable zip (`show-me-<version>-windows-x86_64.zip`) has everything the app
-  needs next to `show-me.exe`: ONNX Runtime with the Visual C++ runtime it needs, and an
-  `ffmpeg.exe`, built for what Show Me needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no
+  needs: ONNX Runtime with the Visual C++ runtime it needs in an `onnxruntime` folder (loaded
+  only for detection), and next to `show-me.exe` an `ffmpeg.exe`, built for what Show Me needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no
   Quick Sync). Without it, put any `ffmpeg.exe` there (an unpacked ffmpeg archive in a folder
   there works too), or install it with `winget install ffmpeg`, Scoop or Chocolatey. The one
   next to the app is used first. The app also finds an ffmpeg installed while it is running,
@@ -319,10 +321,11 @@ tag (`.github/workflows/release.yml`); the files land in a draft release. Releas
 signed with Show Me's own key; a build signed with another key cannot update an installed
 release.
 
-Object detection needs ONNX Runtime beside the program; `tools/onnxruntime.sh linux windows
-android` fetches Microsoft's official build (MIT, checked against pinned hashes) into the build
-folders and the Android library folder, and `vcruntime` adds the Visual C++ runtime DLLs it
-needs on Windows from Microsoft's redistributable. `tools/release.sh` runs it and puts both into
+Object detection needs ONNX Runtime beside the program (on Windows in an `onnxruntime` folder
+there); `tools/onnxruntime.sh linux windows android` fetches Microsoft's official build (MIT,
+checked against pinned hashes) into the build folders and the Android library folder, and
+`vcruntime` adds the Visual C++ runtime DLLs it needs on Windows from Microsoft's
+redistributable. `tools/release.sh` runs it and puts both into
 the release files.
 
 ## Trying it without hardware
@@ -354,7 +357,8 @@ any later version: see `LICENSE`.
   AppImage runtime (MIT).
 - Every release file carries Microsoft's ONNX Runtime 1.32.0 (MIT) for object detection, with
   its licence and third-party notices; the portable Windows zip also carries Microsoft's Visual
-  C++ runtime DLLs (14.52, unchanged from the redistributable), which `onnxruntime.dll` needs.
+  C++ runtime DLLs (14.52, unchanged from the redistributable) in its `onnxruntime` folder,
+  which `onnxruntime.dll` needs.
 - `packaging/winget/` has the winget manifests that `tools/release.sh` fills for each release.
 
 ## Fonts

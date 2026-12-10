@@ -6,8 +6,9 @@
 #   show-me-<version>-x86_64.AppImage         Linux program with its own ffmpeg and ONNX
 #                                             Runtime, one file
 #   show-me-<version>-x86_64.AppImage.zsync   update data for AppImageUpdate and the like
-#   show-me-<version>-windows-x86_64.zip      portable Windows folder: ffmpeg.exe, ONNX
-#                                             Runtime and the Visual C++ runtime included
+#   show-me-<version>-windows-x86_64.zip      portable Windows folder: ffmpeg.exe, and ONNX
+#                                             Runtime with the Visual C++ runtime in its
+#                                             own onnxruntime folder
 #   show-me-<version>-windows-x86_64-winget.zip   the same without ffmpeg.exe and the Visual
 #                                             C++ runtime and without a top folder, for
 #                                             winget (which installs both)
@@ -93,7 +94,7 @@ command -v zsyncmake >/dev/null || fail "no zsyncmake (package zsync): the AppIm
 # C++ runtime it needs (winget installs that as a dependency instead).
 tools/onnxruntime.sh linux windows vcruntime android >/dev/null || fail "ONNX Runtime (tools/onnxruntime.sh)"
 ort_linux="$root/target/release/libonnxruntime.so.1"
-ort_windows="$root/target/x86_64-pc-windows-gnu/release"
+ort_windows="$root/target/x86_64-pc-windows-gnu/release/onnxruntime"
 vc_dlls="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll"
 
 # A build folder of its own: these flags differ from a normal build's and
@@ -167,8 +168,8 @@ lines = [
     "| Mbed TLS 3.6.8 (inside the Android FFmpeg and the AppImage's FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
     "| nv-codec-headers n12.1.14.0 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/FFmpeg/nv-codec-headers |",
     "| AMF headers v1.5.3 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/AMF |",
-    "| ONNX Runtime 1.32.0, Microsoft's official build, for object detection: libonnxruntime.so.1 in the AppImage and the .tar.gz, onnxruntime.dll in both Windows zips, libonnxruntime.so in the APK | MIT, see ONNXRuntime-LICENSE.txt; the parts inside it are in ONNXRuntime-ThirdPartyNotices.txt | https://github.com/microsoft/onnxruntime |",
-    "| Microsoft Visual C++ runtime 14.52.37029.0 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll), unchanged from Microsoft's redistributable, in the portable Windows zip for onnxruntime.dll | Microsoft Visual C++ Redistributable licence terms | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |",
+    "| ONNX Runtime 1.32.0, Microsoft's official build, for object detection: libonnxruntime.so.1 in the AppImage and the .tar.gz, onnxruntime\\onnxruntime.dll in both Windows zips, libonnxruntime.so in the APK | MIT, see ONNXRuntime-LICENSE.txt; the parts inside it are in ONNXRuntime-ThirdPartyNotices.txt | https://github.com/microsoft/onnxruntime |",
+    "| Microsoft Visual C++ runtime 14.52.37029.0 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll), unchanged from Microsoft's redistributable, in the portable Windows zip's onnxruntime folder, loaded only for object detection | Microsoft Visual C++ Redistributable licence terms | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |",
     "| AppImage type 2 runtime, release 20251108 (the start of the AppImage file), statically linked with libfuse 3.15.0, squashfuse 0.5.2, zstd, zlib, mimalloc and musl | MIT; libfuse LGPL-2.1-only, squashfuse BSD-2-Clause, zstd BSD-3-Clause, zlib Zlib, mimalloc MIT, musl MIT | https://github.com/AppImage/type2-runtime |",
     "",
     "The scripts that build all of the above are in the Show Me repository at the tag of this",
@@ -236,21 +237,24 @@ update_info="gh-releases-zsync|mystiqpilot|show-me|latest|show-me-*-x86_64.AppIm
 [ -f "$dist/$appimage.zsync" ] || fail "no $appimage.zsync next to the AppImage"
 
 echo "== Windows zips"
-# Portable: a folder with everything beside the program (ffmpeg.exe, ONNX
-# Runtime and the Visual C++ runtime it needs), unpack and run.
+# Portable: a folder with everything (ffmpeg.exe beside the program, ONNX
+# Runtime with the Visual C++ runtime it needs in an onnxruntime folder, so
+# that those DLLs never stand in for the system's in the program or in
+# ffmpeg.exe and load only for detection), unpack and run.
 cp "$windows_bin" "$stage/show-me.exe"
-cp "$ort_windows/onnxruntime.dll" "$stage/onnxruntime.dll"
+mkdir -p "$stage/onnxruntime"
+cp "$ort_windows/onnxruntime.dll" "$stage/onnxruntime/onnxruntime.dll"
 cp "$windows_ffmpeg" "$stage/ffmpeg.exe"
-for dll in $vc_dlls; do cp "$ort_windows/$dll" "$stage/$dll"; done
+for dll in $vc_dlls; do cp "$ort_windows/$dll" "$stage/onnxruntime/$dll"; done
 (cd "$dist/stage" && zip -q -r -X "$dist/$name-windows-x86_64.zip" "$name") || fail "zip"
 rm "$stage/ffmpeg.exe"
-for dll in $vc_dlls; do rm "$stage/$dll"; done
+for dll in $vc_dlls; do rm "$stage/onnxruntime/$dll"; done
 # winget: no ffmpeg.exe and no Visual C++ runtime (the manifest makes winget
 # install both with it) and no top folder, so the manifest's path to
 # show-me.exe stays the same.
 winget_zip="$name-windows-x86_64-winget.zip"
 (cd "$stage" && zip -q -r -X "$dist/$winget_zip" .) || fail "winget zip"
-rm "$stage/show-me.exe" "$stage/onnxruntime.dll"
+rm -r "$stage/show-me.exe" "$stage/onnxruntime"
 
 echo "== winget manifests"
 winget_dir="$dist/winget/manifests/m/MystiqPilot/ShowMe/$version"
@@ -281,11 +285,17 @@ unzip -q -o "$dist/$name-android.apk" -d "$check/apk"
 # Each package carries what it needs at run time.
 for need in "$name/show-me" "$name/libonnxruntime.so.1" \
   squashfs-root/usr/bin/show-me squashfs-root/usr/bin/ffmpeg squashfs-root/usr/lib/show-me/libonnxruntime.so.1 \
-  "win/$name/show-me.exe" "win/$name/ffmpeg.exe" "win/$name/onnxruntime.dll" \
-  $(for dll in $vc_dlls; do echo "win/$name/$dll"; done) \
-  winget/show-me.exe winget/onnxruntime.dll \
+  "win/$name/show-me.exe" "win/$name/ffmpeg.exe" "win/$name/onnxruntime/onnxruntime.dll" \
+  $(for dll in $vc_dlls; do echo "win/$name/onnxruntime/$dll"; done) \
+  winget/show-me.exe winget/onnxruntime/onnxruntime.dll \
   apk/lib/arm64-v8a/libonnxruntime.so apk/lib/x86_64/libonnxruntime.so apk/lib/arm64-v8a/libffmpeg.so; do
   [ -s "$check/$need" ] || fail "$need is missing from its package"
+done
+# Nothing of ONNX Runtime or the C++ runtime beside show-me.exe and ffmpeg.exe.
+for dir in "win/$name" winget; do
+  for dll in onnxruntime.dll $vc_dlls; do
+    [ ! -e "$check/$dir/$dll" ] || fail "$dir/$dll must be in the onnxruntime folder, not beside the program"
+  done
 done
 cp -r "$dist/winget" "$check/winget-manifests"
 # The archives' own lists too (owner names, paths).
