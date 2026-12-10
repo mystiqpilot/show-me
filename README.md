@@ -28,7 +28,7 @@ right-click menu (on a phone: touch and hold).
 | Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
 **The window says what is going on, the picture stays clean.** The title bar names the state
-first, then the app and its version: `● REC 01:15 · LIVE 00:30 — Show Me 0.6.0`. The window
+first, then the app and its version: `● REC 01:15 · LIVE 00:30 — Show Me 0.6.1`. The window
 icon carries it too: its dot is grey while nothing records and turns red while recording, and
 its screen turns green while the stream is live (amber while it connects). On Linux with
 Wayland the system keeps the icon as it is, so the title shows a red 🔴 instead. In full
