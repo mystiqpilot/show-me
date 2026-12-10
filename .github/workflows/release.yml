@@ -63,7 +63,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends nasm zsync libpulse-dev squashfs-tools cmake pkg-config
+          sudo apt-get install -y -q --no-install-recommends nasm zsync p7zip-full libpulse-dev squashfs-tools cmake pkg-config
 
       - name: Rust, zig, cargo-ndk, Android NDK, JDK
         run: |

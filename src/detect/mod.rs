@@ -5,7 +5,8 @@
 //! often, but never slows the picture.
 //!
 //! ONNX Runtime is loaded when detection is first turned on, from beside
-//! the program (`tools/onnxruntime.sh` puts it there for builds).
+//! the program (`tools/onnxruntime.sh` puts it there for builds, the
+//! release archives carry it) or from the system.
 
 mod hub;
 mod model;
@@ -136,6 +137,20 @@ fn runtime_paths() -> Vec<PathBuf> {
         }
         paths.push("libonnxruntime.so".into());
     }
+    // The release archives carry it: beside the program (Windows zips, the
+    // Linux tar.gz) or in `lib/show-me` next to `bin` (the AppImage, an
+    // install under /usr/local).
+    #[cfg(not(target_os = "android"))]
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        #[cfg(windows)]
+        paths.push(dir.join("onnxruntime.dll"));
+        #[cfg(unix)]
+        {
+            paths.push(dir.join("libonnxruntime.so.1"));
+            paths.push(dir.join("../lib/show-me/libonnxruntime.so.1"));
+        }
+    }
+    // Then wherever the system keeps libraries.
     #[cfg(windows)]
     paths.push("onnxruntime.dll".into());
     #[cfg(all(unix, not(target_os = "android")))]
@@ -145,16 +160,37 @@ fn runtime_paths() -> Vec<PathBuf> {
 
 fn runtime() -> Result<ort::environment::Environment, String> {
     let mut why = String::from("no library");
+    // A copy that is there but does not load (on Windows: the Visual C++
+    // runtime it needs is missing).
+    let mut unloadable: Option<(PathBuf, String)> = None;
     for path in runtime_paths() {
+        if path.is_absolute() && !path.exists() {
+            continue;
+        }
         match ort::init_from(&path) {
             Ok(builder) => {
+                log::info!("detection: ONNX Runtime from {}", path.display());
                 return builder.with_name("show-me").build().map_err(|e| e.to_string());
             }
             Err(e) => {
                 log::debug!("ONNX Runtime from {}: {e}", path.display());
                 why = e.to_string();
+                if path.is_absolute() && unloadable.is_none() {
+                    unloadable = Some((path, why.clone()));
+                }
             }
         }
+    }
+    if let Some((path, why)) = unloadable {
+        return Err(if cfg!(windows) {
+            format!(
+                "{} does not load; it needs the Microsoft Visual C++ Redistributable (x64), \
+                 which the portable zip carries: {why}",
+                path.display()
+            )
+        } else {
+            format!("{} does not load: {why}", path.display())
+        });
     }
     let name = if cfg!(windows) { "onnxruntime.dll" } else { "libonnxruntime.so" };
     Err(format!("ONNX Runtime not found ({name} beside the program): {why}"))

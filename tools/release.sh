@@ -1,13 +1,18 @@
 #!/bin/bash
 # Builds the release files into dist/:
 #
-#   show-me-<version>-linux-x86_64.tar.gz     program, menu entry and icon, README, licences
-#   show-me-<version>-x86_64.AppImage         Linux program with its own ffmpeg, one file
+#   show-me-<version>-linux-x86_64.tar.gz     program, ONNX Runtime, menu entry and icon,
+#                                             README, licences
+#   show-me-<version>-x86_64.AppImage         Linux program with its own ffmpeg and ONNX
+#                                             Runtime, one file
 #   show-me-<version>-x86_64.AppImage.zsync   update data for AppImageUpdate and the like
-#   show-me-<version>-windows-x86_64.zip      portable Windows folder, ffmpeg.exe included
-#   show-me-<version>-windows-x86_64-winget.zip   the same without ffmpeg.exe and without a
-#                                             top folder, for winget (which installs ffmpeg)
-#   show-me-<version>-android.apk             arm64-v8a and x86_64
+#   show-me-<version>-windows-x86_64.zip      portable Windows folder: ffmpeg.exe, ONNX
+#                                             Runtime and the Visual C++ runtime included
+#   show-me-<version>-windows-x86_64-winget.zip   the same without ffmpeg.exe and the Visual
+#                                             C++ runtime and without a top folder, for
+#                                             winget (which installs both)
+#   show-me-<version>-android.apk             arm64-v8a and x86_64, ffmpeg and ONNX Runtime
+#                                             included
 #   SHA256SUMS.txt
 #   winget/manifests/m/MystiqPilot/ShowMe/<version>/   winget manifests for the winget zip,
 #                                             filled from packaging/winget/ (not uploaded)
@@ -23,7 +28,9 @@
 # appimagetool on the PATH), the AppImage type 2 runtime it embeds
 # (APPIMAGE_RUNTIME, default runtime-x86_64 next to appimagetool; pinned so the
 # build does not fetch the newest one) and zsyncmake. PyYAML and jsonschema let
-# it check the winget manifests (packaging/winget/check.py).
+# it check the winget manifests (packaging/winget/check.py). ONNX Runtime and
+# the Visual C++ runtime are fetched by tools/onnxruntime.sh (curl, 7z), each
+# download checked against its pinned hash.
 #
 # The APK is signed with Show Me's own key: SHOWME_KEYSTORE names the PKCS12
 # file and SHOWME_KEYSTORE_PASSWORD its password. The script stops when the
@@ -81,6 +88,13 @@ appimagetool="${APPIMAGETOOL:-$(command -v appimagetool-x86_64.AppImage || comma
 appimage_runtime="${APPIMAGE_RUNTIME:-$(dirname "$appimagetool")/runtime-x86_64}"
 [ -f "$appimage_runtime" ] || fail "no AppImage runtime at $appimage_runtime (set APPIMAGE_RUNTIME)"
 command -v zsyncmake >/dev/null || fail "no zsyncmake (package zsync): the AppImage needs its .zsync file"
+# ONNX Runtime for object detection goes into every package, so that each
+# works as it is unpacked; the portable Windows zip also carries the Visual
+# C++ runtime it needs (winget installs that as a dependency instead).
+tools/onnxruntime.sh linux windows vcruntime android >/dev/null || fail "ONNX Runtime (tools/onnxruntime.sh)"
+ort_linux="$root/target/release/libonnxruntime.so.1"
+ort_windows="$root/target/x86_64-pc-windows-gnu/release"
+vc_dlls="vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll"
 
 # A build folder of its own: these flags differ from a normal build's and
 # would otherwise make both rebuild everything each time.
@@ -153,6 +167,8 @@ lines = [
     "| Mbed TLS 3.6.8 (inside the Android FFmpeg and the AppImage's FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
     "| nv-codec-headers n12.1.14.0 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/FFmpeg/nv-codec-headers |",
     "| AMF headers v1.5.3 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/AMF |",
+    "| ONNX Runtime 1.32.0, Microsoft's official build, for object detection: libonnxruntime.so.1 in the AppImage and the .tar.gz, onnxruntime.dll in both Windows zips, libonnxruntime.so in the APK | MIT, see ONNXRuntime-LICENSE.txt; the parts inside it are in ONNXRuntime-ThirdPartyNotices.txt | https://github.com/microsoft/onnxruntime |",
+    "| Microsoft Visual C++ runtime 14.52.37029.0 (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll, msvcp140_1.dll), unchanged from Microsoft's redistributable, in the portable Windows zip for onnxruntime.dll | Microsoft Visual C++ Redistributable licence terms | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist |",
     "| AppImage type 2 runtime, release 20251108 (the start of the AppImage file), statically linked with libfuse 3.15.0, squashfuse 0.5.2, zstd, zlib, mimalloc and musl | MIT; libfuse LGPL-2.1-only, squashfuse BSD-2-Clause, zstd BSD-3-Clause, zlib Zlib, mimalloc MIT, musl MIT | https://github.com/AppImage/type2-runtime |",
     "",
     "The scripts that build all of the above are in the Show Me repository at the tag of this",
@@ -162,7 +178,8 @@ lines = [
     "sources with the two header packages above, and tools/ffmpeg-linux.sh builds the AppImage's",
     "FFmpeg from the same FFmpeg, x264 and Mbed TLS sources with the same header packages. Those",
     "sources, unchanged, are the corresponding source of the FFmpeg programs shipped here. The",
-    "winget zip carries no FFmpeg: winget installs its own ffmpeg package beside it.",
+    "winget zip carries no FFmpeg and no Visual C++ runtime: winget installs its ffmpeg package",
+    "(Gyan.FFmpeg) and Microsoft.VCRedist.2015+.x64 with it.",
     "",
     "## Rust crates",
     "",
@@ -179,25 +196,29 @@ echo "== Packages"
 cp README.md LICENSE "$stage/"
 cp assets/fonts/OFL.txt "$stage/OFL.txt"
 cp assets/fonts/Phosphor-LICENSE.txt "$stage/Phosphor-LICENSE.txt"
+cp target/onnxruntime/ONNXRuntime-LICENSE.txt target/onnxruntime/ONNXRuntime-ThirdPartyNotices.txt "$stage/"
 cp "$stage/THIRD-PARTY.md" "$dist/THIRD-PARTY.md"
 
 cp "$linux_bin" "$stage/show-me"
+cp "$ort_linux" "$stage/libonnxruntime.so.1"
 # The desktop entry and its icon: Wayland desktops show a window's icon only
 # through an installed entry (README, "Linux menu entry").
 cp assets/linux/show-me.desktop "$stage/show-me.desktop"
 cp assets/icon/show-me-256.png "$stage/show-me.png"
 (cd "$dist/stage" && tar --owner=0 --group=0 --numeric-owner -czf "$dist/$name-linux-x86_64.tar.gz" "$name") || fail "tar"
-rm "$stage/show-me" "$stage/show-me.desktop" "$stage/show-me.png"
+rm "$stage/show-me" "$stage/libonnxruntime.so.1" "$stage/show-me.desktop" "$stage/show-me.png"
 
 echo "== AppImage"
 # The program needs only glibc; everything else it loads from the system at
 # run time (Wayland, X11, EGL, Vulkan), which an AppImage must not bundle. Its
-# own ffmpeg sits next to it in usr/bin, where the app looks first.
+# own ffmpeg sits next to it in usr/bin, where the app looks first, and ONNX
+# Runtime (which needs only glibc and libstdc++) in usr/lib/show-me.
 appdir="$dist/stage/AppDir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
+mkdir -p "$appdir/usr/bin" "$appdir/usr/lib/show-me" "$appdir/usr/share/applications" \
   "$appdir/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/share/doc/show-me"
 cp "$linux_bin" "$appdir/usr/bin/show-me"
 cp "$linux_ffmpeg" "$appdir/usr/bin/ffmpeg"
+cp "$ort_linux" "$appdir/usr/lib/show-me/libonnxruntime.so.1"
 cp assets/linux/show-me.desktop "$appdir/usr/share/applications/show-me.desktop"
 cp assets/icon/show-me-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/show-me.png"
 cp "$stage"/* "$appdir/usr/share/doc/show-me/"
@@ -215,16 +236,21 @@ update_info="gh-releases-zsync|mystiqpilot|show-me|latest|show-me-*-x86_64.AppIm
 [ -f "$dist/$appimage.zsync" ] || fail "no $appimage.zsync next to the AppImage"
 
 echo "== Windows zips"
-# Portable: a folder with ffmpeg.exe beside the program, unpack and run.
+# Portable: a folder with everything beside the program (ffmpeg.exe, ONNX
+# Runtime and the Visual C++ runtime it needs), unpack and run.
 cp "$windows_bin" "$stage/show-me.exe"
+cp "$ort_windows/onnxruntime.dll" "$stage/onnxruntime.dll"
 cp "$windows_ffmpeg" "$stage/ffmpeg.exe"
+for dll in $vc_dlls; do cp "$ort_windows/$dll" "$stage/$dll"; done
 (cd "$dist/stage" && zip -q -r -X "$dist/$name-windows-x86_64.zip" "$name") || fail "zip"
 rm "$stage/ffmpeg.exe"
-# winget: no ffmpeg.exe (the manifest makes winget install ffmpeg with it) and
-# no top folder, so the manifest's path to show-me.exe stays the same.
+for dll in $vc_dlls; do rm "$stage/$dll"; done
+# winget: no ffmpeg.exe and no Visual C++ runtime (the manifest makes winget
+# install both with it) and no top folder, so the manifest's path to
+# show-me.exe stays the same.
 winget_zip="$name-windows-x86_64-winget.zip"
 (cd "$stage" && zip -q -r -X "$dist/$winget_zip" .) || fail "winget zip"
-rm "$stage/show-me.exe"
+rm "$stage/show-me.exe" "$stage/onnxruntime.dll"
 
 echo "== winget manifests"
 winget_dir="$dist/winget/manifests/m/MystiqPilot/ShowMe/$version"
@@ -252,6 +278,15 @@ unzip -q -o "$dist/$name-windows-x86_64.zip" -d "$check/win"
 unzip -q -o "$dist/$winget_zip" -d "$check/winget"
 unzip -q -o "$dist/$name-android.apk" -d "$check/apk"
 (cd "$check" && "$dist/$appimage" --appimage-extract >/dev/null) || fail "cannot unpack the AppImage"
+# Each package carries what it needs at run time.
+for need in "$name/show-me" "$name/libonnxruntime.so.1" \
+  squashfs-root/usr/bin/show-me squashfs-root/usr/bin/ffmpeg squashfs-root/usr/lib/show-me/libonnxruntime.so.1 \
+  "win/$name/show-me.exe" "win/$name/ffmpeg.exe" "win/$name/onnxruntime.dll" \
+  $(for dll in $vc_dlls; do echo "win/$name/$dll"; done) \
+  winget/show-me.exe winget/onnxruntime.dll \
+  apk/lib/arm64-v8a/libonnxruntime.so apk/lib/x86_64/libonnxruntime.so apk/lib/arm64-v8a/libffmpeg.so; do
+  [ -s "$check/$need" ] || fail "$need is missing from its package"
+done
 cp -r "$dist/winget" "$check/winget-manifests"
 # The archives' own lists too (owner names, paths).
 tar -tvzf "$dist/$name-linux-x86_64.tar.gz" > "$check/tar-list.txt"

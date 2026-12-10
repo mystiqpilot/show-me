@@ -159,9 +159,12 @@ has its own licence: Ultralytics' YOLO models, for example, are AGPL-3.0.
 
 Detection runs on the processor on a thread of its own, always on the newest picture, so a slow
 model draws its boxes less often and a little late but never holds up the live picture. It
-needs ONNX Runtime, a library loaded when detection is first turned on, from beside the program
-(`onnxruntime.dll` on Windows, `libonnxruntime.so.1` on Linux, inside the APK on Android) or from
-`SHOWME_ONNXRUNTIME`; without it detection says so and the rest works as before.
+needs ONNX Runtime, a library loaded when detection is first turned on. Every release file
+carries it (`onnxruntime.dll` beside the program on Windows, `libonnxruntime.so.1` beside it or
+in `lib/show-me` next to its `bin` folder on Linux, inside the APK on Android);
+`SHOWME_ONNXRUNTIME` names another copy, and one the system has is used last. Without it
+detection says so and the rest works as before. The model itself is not in the release files:
+it downloads the first time detection is turned on, once.
 
 **Shaders**: picture effects that run on the graphics card. They live in a `shaders` folder
 next to the settings file (*Open shaders folder* in the menu), which starts with the built-in
@@ -203,13 +206,15 @@ picture itself does not need it.
   H.264, PulseAudio input, RTMP/RTMPS). It needs the PulseAudio client library
   (`libpulse.so.0`), which desktop systems have, PipeWire ones too. With the `.tar.gz`
   package, install `ffmpeg` from the distribution.
-- Windows: the portable zip (`show-me-<version>-windows-x86_64.zip`) has an `ffmpeg.exe` next
-  to `show-me.exe`, built for what Show Me needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no
+- Windows: the portable zip (`show-me-<version>-windows-x86_64.zip`) has everything the app
+  needs next to `show-me.exe`: ONNX Runtime with the Visual C++ runtime it needs, and an
+  `ffmpeg.exe`, built for what Show Me needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no
   Quick Sync). Without it, put any `ffmpeg.exe` there (an unpacked ffmpeg archive in a folder
   there works too), or install it with `winget install ffmpeg`, Scoop or Chocolatey. The one
   next to the app is used first. The app also finds an ffmpeg installed while it is running,
-  without a restart. The `-winget.zip` is the same program without `ffmpeg.exe`, for the winget
-  package, which installs ffmpeg (`Gyan.FFmpeg`) with it.
+  without a restart. The `-winget.zip` is the same program without `ffmpeg.exe` and the Visual
+  C++ runtime, for the winget package, which installs ffmpeg (`Gyan.FFmpeg`) and the runtime
+  (`Microsoft.VCRedist.2015+.x64`) with it.
 - Anywhere else: `ffmpeg = 'D:\tools\ffmpeg.exe'` in the settings file (single quotes keep the backslashes).
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
@@ -217,7 +222,8 @@ otherwise x264.
 
 ## Linux: AppImage or package
 
-`show-me-<version>-x86_64.AppImage` is the whole program in one file, ffmpeg included. Make it
+`show-me-<version>-x86_64.AppImage` is the whole program in one file, ffmpeg and ONNX Runtime
+included. Make it
 executable and start it:
 
 ```bash
@@ -230,12 +236,13 @@ without FUSE can start it with `--appimage-extract-and-run`. It carries update i
 AppImageUpdate or AppImageLauncher can update it from the GitHub releases; AppImageLauncher
 also puts it into the application menu.
 
-The `.tar.gz` package has the program alone, with `show-me.desktop` and `show-me.png` beside
-it (ffmpeg comes from the distribution). To get Show Me into the application menu, and its icon
+The `.tar.gz` package has the program with ONNX Runtime (`libonnxruntime.so.1`),
+`show-me.desktop` and `show-me.png` beside it (ffmpeg comes from the distribution). To get Show Me into the application menu, and its icon
 onto the window under Wayland:
 
 ```bash
 install -Dm755 show-me ~/.local/bin/show-me
+install -Dm644 libonnxruntime.so.1 ~/.local/lib/show-me/libonnxruntime.so.1
 install -Dm644 show-me.png ~/.local/share/icons/hicolor/256x256/apps/show-me.png
 install -Dm644 show-me.desktop ~/.local/share/applications/show-me.desktop
 ```
@@ -314,7 +321,9 @@ release.
 
 Object detection needs ONNX Runtime beside the program; `tools/onnxruntime.sh linux windows
 android` fetches Microsoft's official build (MIT, checked against pinned hashes) into the build
-folders and the Android library folder. The release files do not carry it yet.
+folders and the Android library folder, and `vcruntime` adds the Visual C++ runtime DLLs it
+needs on Windows from Microsoft's redistributable. `tools/release.sh` runs it and puts both into
+the release files.
 
 ## Trying it without hardware
 
@@ -343,6 +352,9 @@ any later version: see `LICENSE`.
 - The Linux AppImage carries an ffmpeg built with x264, mbedTLS and the NVENC and AMF headers
   by `tools/ffmpeg-linux.sh`, from the same sources; it is packed with appimagetool and the
   AppImage runtime (MIT).
+- Every release file carries Microsoft's ONNX Runtime 1.32.0 (MIT) for object detection, with
+  its licence and third-party notices; the portable Windows zip also carries Microsoft's Visual
+  C++ runtime DLLs (14.52, unchanged from the redistributable), which `onnxruntime.dll` needs.
 - `packaging/winget/` has the winget manifests that `tools/release.sh` fills for each release.
 
 ## Fonts
