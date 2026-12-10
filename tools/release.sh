@@ -11,6 +11,8 @@
 #   SHA256SUMS.txt
 #   winget/manifests/m/MystiqPilot/ShowMe/<version>/   winget manifests for the winget zip,
 #                                             filled from packaging/winget/ (not uploaded)
+#   release-notes.md                          the release page's start: the download
+#                                             table in English and Ukrainian (not uploaded)
 #
 #   tools/release.sh
 #
@@ -22,6 +24,12 @@
 # (APPIMAGE_RUNTIME, default runtime-x86_64 next to appimagetool; pinned so the
 # build does not fetch the newest one) and zsyncmake. PyYAML and jsonschema let
 # it check the winget manifests (packaging/winget/check.py).
+#
+# The APK is signed with Show Me's own key: SHOWME_KEYSTORE names the PKCS12
+# file and SHOWME_KEYSTORE_PASSWORD its password. The script stops when the
+# APK's certificate is not the one in packaging/android-signing-cert.sha256,
+# unless SHOWME_DEBUG_SIGNED=1 (a test build signed with the debug key).
+# .github/workflows/release.yml runs this script on GitHub for every tag.
 #
 # The builder's name never reaches the release files. Run the script from a
 # checkout whose path has no user name in it (another mount or a copy outside
@@ -39,6 +47,9 @@ user="$(id -un)"
 case "$root" in
   "$HOME"*|*"$user"*) fail "$root names the user: run this from a checkout outside the home folder" ;;
 esac
+# Only Gradle gets the key's password, not the compilers and build scripts.
+keystore_password="${SHOWME_KEYSTORE_PASSWORD:-}"
+unset SHOWME_KEYSTORE_PASSWORD
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 name="show-me-$version"
 dist="$root/dist"
@@ -91,8 +102,19 @@ for abi in arm64-v8a x86_64; do
 done
 cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$root/android/app/src/main/jniLibs" build --release --lib || fail "Android library"
 [ -f "$root/android/local.properties" ] || echo "sdk.dir=$ANDROID_HOME" > "$root/android/local.properties"
-(cd "$root/android" && ./gradlew --quiet assembleRelease) || fail "APK"
+(cd "$root/android" && SHOWME_KEYSTORE_PASSWORD="$keystore_password" ./gradlew --quiet assembleRelease) || fail "APK"
 apk="$root/android/app/build/outputs/apk/release/app-release.apk"
+# A phone installs an update only when it is signed with the same key.
+build_tools="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+[ -x "$build_tools/apksigner" ] || fail "no apksigner in $ANDROID_HOME/build-tools"
+signers="$("$build_tools/apksigner" verify --print-certs "$apk")" || fail "apksigner cannot verify the APK"
+apk_cert="$(printf '%s\n' "$signers" | grep -i -m1 'certificate SHA-256 digest' | sed 's/.*: *//' | tr -d ' ')"
+if [ "$apk_cert" != "$(tr -d ' \n' < packaging/android-signing-cert.sha256)" ]; then
+  printf '%s\n' "$signers" >&2
+  [ "${SHOWME_DEBUG_SIGNED:-}" = 1 ] ||
+    fail "the APK is not signed with Show Me's key (SHOWME_KEYSTORE; SHOWME_DEBUG_SIGNED=1 for a test build)"
+  echo "release: the APK is signed with another key, $apk_cert: a test build only" >&2
+fi
 
 echo "== Third-party list"
 rm -rf "$dist"
@@ -241,7 +263,11 @@ unsquashfs -o "$("$dist/$appimage" --appimage-offset)" -lln "$dist/$appimage" > 
 if awk 'NR > 1 && $2 !~ /^0\/0$/ { found = 1 } END { exit !found }' "$check/appimage-list.txt"; then
   fail "AppImage files are not owned by 0/0 (see unsquashfs -lln)"
 fi
-if grep -r -a -l -i -e "$HOME" -e "$user" "$check" > "$dist/.leaks" 2>/dev/null && [ -s "$dist/.leaks" ]; then
+# GitHub's runners build as a generic account, not a person: there only its
+# home folder is looked for.
+leak_name="$user"
+[ "${GITHUB_ACTIONS:-}" = true ] && leak_name="$HOME"
+if grep -r -a -l -i -e "$HOME" -e "$leak_name" "$check" > "$dist/.leaks" 2>/dev/null && [ -s "$dist/.leaks" ]; then
   echo "builder paths found in:" >&2
   sed "s|$check/||" "$dist/.leaks" >&2
   rm -rf "$check"
@@ -250,4 +276,6 @@ fi
 rm -rf "$check" "$dist/.leaks"
 
 (cd "$dist" && sha256sum "$name"-* > SHA256SUMS.txt)
+# The release page's start, from packaging/release-notes.md.
+sed "s|{{VERSION}}|$version|g" packaging/release-notes.md > "$dist/release-notes.md"
 ls -l "$dist"

@@ -12,8 +12,8 @@
 #
 # Needs: zig as the `ziglang` Python package (the one cargo-zigbuild uses;
 # ZIG_PYTHON names the Python that has it, default python3), nasm, make,
-# pkg-config, and in target/ffmpeg-win/dl/ the header packages
-# nv-codec-headers-n12.1.14.0.tar.gz (github.com/FFmpeg/nv-codec-headers)
+# pkg-config and curl. It downloads into target/ffmpeg-win/dl/ the header
+# packages nv-codec-headers-n12.1.14.0.tar.gz (github.com/FFmpeg/nv-codec-headers)
 # and AMF-headers-v1.5.3.tar.gz (github.com/GPUOpen-LibrariesAndSDKs/AMF),
 # both MIT, headers only. 12.1 headers keep NVENC working with drivers
 # from 531 on.
@@ -53,6 +53,16 @@ export PATH="$work/bin:$PATH"
 command -v nasm >/dev/null || export PATH="$root/target/streamlab/nasm/usr/bin:$PATH"
 command -v nasm >/dev/null || { echo "nasm not found" >&2; exit 1; }
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH=""
+
+# The two header packages, downloaded once and checked by their hashes.
+fetch() { # file url sha256
+    [ -f "$work/dl/$1" ] || { mkdir -p "$work/dl" && curl -fsSL -o "$work/dl/$1.part" "$2" && mv "$work/dl/$1.part" "$work/dl/$1"; }
+    echo "$3  $work/dl/$1" | sha256sum -c --quiet - || { echo "$1: wrong checksum" >&2; exit 1; }
+}
+fetch nv-codec-headers-n12.1.14.0.tar.gz https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n12.1.14.0.tar.gz \
+    2fefaa227d2a3b4170797796425a59d1dd2ed5fd231db9b4244468ba327acd0b
+fetch AMF-headers-v1.5.3.tar.gz https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AMF-headers-v1.5.3.tar.gz \
+    0f521ad98041f8001147cded4a660127f18b1c27a801a5cd691bda1fa48381be
 
 echo "== headers"
 rm -rf "$work/build/nv" "$work/build/amf"

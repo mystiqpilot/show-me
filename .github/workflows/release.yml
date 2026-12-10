@@ -1,0 +1,171 @@
+# Builds the release files with tools/release.sh: the Linux AppImage and
+# archive, both Windows zips, the Android APK (signed with Show Me's key from
+# the repository secrets), checksums, third-party list and winget manifests.
+#
+# A pushed tag vX.Y.Z (equal to the version in Cargo.toml) puts them into a
+# DRAFT release, whose notes start from packaging/release-notes.md; it goes
+# public only by hand. Run by hand (workflow_dispatch), it keeps the files as
+# a workflow artifact, and with draft_tag also makes a draft under that name.
+#
+# Only GitHub's own actions are used, pinned to commits.
+name: Release files
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: "Also make a draft release under this tag name (empty: workflow artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_VERSION: "1.99.0"
+  NDK_VERSION: "27.2.12479018"
+  ZIGLANG_VERSION: "0.17.1"
+  CARGO_ZIGBUILD_VERSION: "0.24.1"
+  CARGO_NDK_VERSION: "4.1.2"
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+  APPIMAGE_RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+  APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+
+jobs:
+  release-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag and version agree
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1; }
+
+      # The release files keep some build paths (ffmpeg prints its configure
+      # line): build through the same neutral path as on the maintainer's PC.
+      - name: Neutral build path
+        run: |
+          sudo mkdir -p /projects/show-me
+          sudo mount --bind "$GITHUB_WORKSPACE" /projects/show-me
+
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nasm zsync libpulse-dev squashfs-tools cmake pkg-config
+
+      - name: Rust, zig, cargo-ndk, Android NDK, JDK
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal \
+            -t x86_64-unknown-linux-gnu,x86_64-pc-windows-gnu,aarch64-linux-android,x86_64-linux-android
+          rustup default "$RUST_VERSION"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "ziglang==$ZIGLANG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION" jsonschema pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          cargo install -q --locked cargo-ndk --version "$CARGO_NDK_VERSION"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$ndk" ] || { echo "::error::NDK $NDK_VERSION not installed"; exit 1; }
+          { echo "ANDROID_NDK_HOME=$ndk"; echo "ANDROID_NDK_ROOT=$ndk"; echo "ANDROID_NDK=$ndk"; echo "JAVA_HOME=$JAVA_HOME_21_X64"; } >> "$GITHUB_ENV"
+
+      - name: appimagetool and the AppImage runtime (pinned)
+        run: |
+          dir="$RUNNER_TEMP/appimage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/appimagetool-x86_64.AppImage" "$APPIMAGETOOL_URL"
+          curl -fsSL -o "$dir/runtime-x86_64" "$APPIMAGE_RUNTIME_URL"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$dir/appimagetool-x86_64.AppImage" "$APPIMAGE_RUNTIME_SHA256" "$dir/runtime-x86_64" | sha256sum -c -
+          chmod +x "$dir/appimagetool-x86_64.AppImage"
+          { echo "APPIMAGETOOL=$dir/appimagetool-x86_64.AppImage"; echo "APPIMAGE_RUNTIME=$dir/runtime-x86_64"; } >> "$GITHUB_ENV"
+
+      # The three ffmpeg programs change rarely and take long: kept between
+      # runs, rebuilt when one of their scripts changes.
+      - name: ffmpeg builds from the cache
+        id: ffmpeg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            android/app/src/main/jniLibs/x86_64/libffmpeg.so
+            target/ffmpeg-win/ffmpeg.exe
+            target/ffmpeg-linux/ffmpeg
+          key: ffmpeg-${{ env.NDK_VERSION }}-zig${{ env.ZIGLANG_VERSION }}-${{ hashFiles('android/ffmpeg/build.sh', 'tools/ffmpeg-windows.sh', 'tools/ffmpeg-linux.sh') }}
+
+      - name: Build ffmpeg (Android, Windows, Linux)
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        working-directory: /projects/show-me
+        run: |
+          android/ffmpeg/build.sh
+          tools/ffmpeg-windows.sh
+          tools/ffmpeg-linux.sh
+
+      - name: Keep the ffmpeg builds in the cache
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            android/app/src/main/jniLibs/x86_64/libffmpeg.so
+            target/ffmpeg-win/ffmpeg.exe
+            target/ffmpeg-linux/ffmpeg
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+
+      - name: Crates and Gradle from the cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/release-env/cargo/registry
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: deps-${{ hashFiles('Cargo.lock', 'android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: deps-
+
+      - name: Release files
+        working-directory: /projects/show-me
+        env:
+          SHOWME_KEYSTORE_B64: ${{ secrets.SHOWME_KEYSTORE_B64 }}
+          SHOWME_KEYSTORE_PASSWORD: ${{ secrets.SHOWME_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$SHOWME_KEYSTORE_B64" ] && [ -n "$SHOWME_KEYSTORE_PASSWORD" ] || { echo "::error::the signing key secrets are missing"; exit 1; }
+          export SHOWME_KEYSTORE="$RUNNER_TEMP/show-me-release.p12"
+          (umask 077 && printf '%s' "$SHOWME_KEYSTORE_B64" | base64 -d > "$SHOWME_KEYSTORE")
+          unset SHOWME_KEYSTORE_B64
+          tools/release.sh
+          rm -f "$SHOWME_KEYSTORE"
+
+      - name: Keep the files as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: show-me-release-files
+          path: |
+            dist/show-me-*
+            dist/SHA256SUMS.txt
+            dist/THIRD-PARTY.md
+            dist/release-notes.md
+            dist/winget/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Draft release
+        if: github.ref_type == 'tag' || inputs.draft_tag != ''
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.draft_tag }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${where[@]}" \
+            --title "Show Me $version" --notes-file release-notes.md \
+            show-me-* SHA256SUMS.txt THIRD-PARTY.md

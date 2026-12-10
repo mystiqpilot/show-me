@@ -15,9 +15,9 @@
 #
 # Needs: zig as the `ziglang` Python package (ZIG_PYTHON names the Python that
 # has it, default python3), nasm, make, cmake, pkg-config, the PulseAudio
-# development headers and libpulse.so.0 to link against, and the
+# development headers and libpulse.so.0 to link against, and curl for the
 # nv-codec-headers and AMF header packages that tools/ffmpeg-windows.sh uses
-# (FFMPEG_DL, default target/ffmpeg-win/dl).
+# (kept in FFMPEG_DL, default target/ffmpeg-win/dl, downloaded when missing).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 src="$root/android/ffmpeg/.work/src"
@@ -48,6 +48,16 @@ ln -sf "$llvm/llvm-strip" "$work/bin/llvm-strip"
 export PATH="$work/bin:$PATH"
 command -v nasm >/dev/null || { echo "nasm not found" >&2; exit 1; }
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH=""
+
+# The two header packages, downloaded once and checked by their hashes.
+fetch() { # file url sha256
+    [ -f "$dl/$1" ] || { mkdir -p "$dl" && curl -fsSL -o "$dl/$1.part" "$2" && mv "$dl/$1.part" "$dl/$1"; }
+    echo "$3  $dl/$1" | sha256sum -c --quiet - || { echo "$1: wrong checksum" >&2; exit 1; }
+}
+fetch nv-codec-headers-n12.1.14.0.tar.gz https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n12.1.14.0.tar.gz \
+    2fefaa227d2a3b4170797796425a59d1dd2ed5fd231db9b4244468ba327acd0b
+fetch AMF-headers-v1.5.3.tar.gz https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.5.3/AMF-headers-v1.5.3.tar.gz \
+    0f521ad98041f8001147cded4a660127f18b1c27a801a5cd691bda1fa48381be
 
 echo "== headers"
 rm -rf "$work/build/nv" "$work/build/amf"

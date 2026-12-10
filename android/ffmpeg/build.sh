@@ -27,8 +27,13 @@ SYSROOT=$TC/sysroot
 ABIS=("$@"); [ ${#ABIS[@]} -eq 0 ] && ABIS=(arm64-v8a x86_64)
 
 # Every compile step runs under a memory cap and timeout, so a runaway build
-# cannot take the machine down.
-capped() { systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 timeout 1800 "$@"; }
+# cannot take the machine down. Without a user systemd (CI runners), only the
+# timeout.
+if systemd-run --user --scope -q true 2>/dev/null; then
+  capped() { systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 timeout 1800 "$@"; }
+else
+  capped() { timeout 1800 "$@"; }
+fi
 
 # ---- sources ---------------------------------------------------------------
 mkdir -p "$SRC"

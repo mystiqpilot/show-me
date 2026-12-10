@@ -249,6 +249,11 @@ rustup target add x86_64-pc-windows-gnu
 cargo zigbuild --release --target x86_64-pc-windows-gnu
 ```
 
+The release files are made by `tools/release.sh`, which GitHub Actions runs for every version
+tag (`.github/workflows/release.yml`); the files land in a draft release. Release APKs are
+signed with Show Me's own key; a build signed with another key cannot update an installed
+release.
+
 ## Trying it without hardware
 
 ```bash

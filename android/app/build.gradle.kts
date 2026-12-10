@@ -37,10 +37,26 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Releases are signed with Show Me's own key when SHOWME_KEYSTORE names
+    // it (a PKCS12 file whose one password is SHOWME_KEYSTORE_PASSWORD);
+    // without it, with the debug key. tools/release.sh checks which one it was.
+    val releaseKey = System.getenv("SHOWME_KEYSTORE")?.takeIf { it.isNotEmpty() }
+    signingConfigs {
+        if (releaseKey != null) {
+            create("release") {
+                storeFile = file(releaseKey)
+                storeType = "PKCS12"
+                storePassword = System.getenv("SHOWME_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SHOWME_KEY_ALIAS") ?: "show-me"
+                keyPassword = System.getenv("SHOWME_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKey != null) "release" else "debug")
         }
     }
 }
