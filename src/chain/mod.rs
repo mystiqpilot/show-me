@@ -1,5 +1,5 @@
 //! The picture's GPU work for one output: the built-in tools (anti-haze
-//! first, focus peaking last) and the user's shader, as passes in one command buffer. The window
+//! first, then motion; focus peaking last) and the user's shader, as passes in one command buffer. The window
 //! runs a chain on its own device and shows the output; the stream's feed
 //! runs one on a device of its own (`Headless`) and reads the result back.
 //!
@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::decode::Picture;
 use crate::effect::{Effect, INPUT_FORMAT, OUTPUT_FORMAT};
 use crate::shader::{Compiled, Mouse};
-use passes::{HazeGpu, Pass, texture};
+use passes::{HazeGpu, MotionGpu, Pass, texture};
 
 const PEAKING: &str = include_str!("peaking.wgsl");
 
@@ -26,15 +26,20 @@ pub struct Tools {
     pub haze: f32,
     /// Focus peaking in this colour.
     pub peaking: Option<[f32; 3]>,
+    pub motion: crate::motion::Settings,
 }
 
 impl Tools {
     pub fn of(config: &Config) -> Tools {
-        Tools { haze: config.haze.amount(), peaking: config.focus.on.then(|| config.focus.colour.rgb()) }
+        Tools {
+            haze: config.haze.amount(),
+            peaking: config.focus.on.then(|| config.focus.colour.rgb()),
+            motion: config.motion,
+        }
     }
 
     pub fn any(&self) -> bool {
-        self.haze > 0.0 || self.peaking.is_some()
+        self.haze > 0.0 || self.peaking.is_some() || self.motion.mode != crate::motion::Mode::Off
     }
 }
 
@@ -61,6 +66,7 @@ struct Sized {
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Haze,
+    Motion,
     Shader,
     Peaking,
 }
@@ -72,6 +78,7 @@ pub struct Chain {
     sized: Option<Sized>,
     haze: Option<HazeGpu>,
     peaking: Option<Pass>,
+    motion: Option<MotionGpu>,
     effect: Option<Effect>,
     /// The shader generation that failed to build; not tried again.
     effect_failed: Option<u64>,
@@ -96,7 +103,7 @@ impl Chain {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Chain { float, sampler, sized: None, haze: None, peaking: None, effect: None, effect_failed: None, error: None, version: 0 }
+        Chain { float, sampler, sized: None, haze: None, peaking: None, motion: None, effect: None, effect_failed: None, error: None, version: 0 }
     }
 
     /// Whether a frame with these settings needs the chain at all.
@@ -114,6 +121,9 @@ impl Chain {
         });
         if haze.is_some() {
             stages.push(Stage::Haze);
+        }
+        if frame.tools.motion.mode != crate::motion::Mode::Off {
+            stages.push(Stage::Motion);
         }
         if let Some(shader) = frame.shader
             && self.effect_for(device, shader)
@@ -160,6 +170,11 @@ impl Chain {
                     let float = self.float;
                     let gpu = self.haze.get_or_insert_with(|| HazeGpu::new(device, float));
                     gpu.encode(device, queue, &mut encoder, &self.sampler, stats, generation, &source, &target, size);
+                }
+                Stage::Motion => {
+                    let float = self.float;
+                    let gpu = self.motion.get_or_insert_with(|| MotionGpu::new(device, float));
+                    gpu.encode(device, queue, &mut encoder, &self.sampler, frame.tools.motion, frame.ts, &source, &target, size);
                 }
                 Stage::Shader => {
                     let effect = self.effect.as_mut().expect("built above");

@@ -221,6 +221,8 @@ pub struct Config {
     pub haze: crate::haze::Settings,
     /// Focus assist: peaking on the picture, a sharpness meter in the window.
     pub focus: crate::focus::Settings,
+    /// Motion for a still camera: highlight what moves, or magnify it.
+    pub motion: crate::motion::Settings,
 }
 
 impl Default for Config {
@@ -253,6 +255,7 @@ impl Default for Config {
             images: crate::images::Images::default(),
             haze: crate::haze::Settings::default(),
             focus: crate::focus::Settings::default(),
+            motion: crate::motion::Settings::default(),
         }
     }
 }

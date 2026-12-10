@@ -15,6 +15,7 @@ mod engine;
 mod feed;
 mod ffmpeg;
 mod focus;
+mod motion;
 mod haze;
 mod i18n;
 mod images;

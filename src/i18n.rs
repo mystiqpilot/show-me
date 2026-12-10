@@ -172,6 +172,10 @@ static UK: &[(&str, &str)] = &[
     ("White", "Білий"),
     ("Focus", "Фокус"),
     ("best {n}", "найкраще {n}"),
+    ("Motion", "Рух"),
+    ("Highlight what moves", "Підсвічувати те, що рухається"),
+    ("Magnify small movements", "Підсилювати дрібні рухи"),
+    ("For a camera standing still.\nStrength: Picture settings.", "Для нерухомої камери.\nСила: Налаштування картинки."),
     (
         "Takes the veil off, then brings\nup local contrast. Window and stream.",
         "Знімає серпанок, потім підсилює\nмісцевий контраст. Для вікна й трансляції.",

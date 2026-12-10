@@ -334,6 +334,10 @@ impl App {
         if pressed(Key::P) {
             self.toggle_focus(config);
         }
+        if pressed(Key::M) {
+            let mode = config.motion.mode.next();
+            self.engine.configure(|c| c.motion.mode = mode);
+        }
         if pressed(Key::H) {
             let strength = config.haze.next();
             self.engine.configure(|c| c.haze.strength = strength);
@@ -769,6 +773,17 @@ impl App {
                     }
                 }
                 ui.weak(tr("Takes the veil off, then brings\nup local contrast. Window and stream."));
+            });
+            ui.menu_button(tr("Motion"), |ui| {
+                for mode in crate::motion::Mode::ALL {
+                    let button = egui::Button::selectable(config.motion.mode == mode, mode.label());
+                    let button = if platform::TOUCH { button } else { button.shortcut_text("M") };
+                    if ui.add(button).clicked() {
+                        self.engine.configure(|c| c.motion.mode = mode);
+                        ui.close();
+                    }
+                }
+                ui.weak(tr("For a camera standing still.\nStrength: Picture settings."));
             });
             ui.menu_button(tr("Zoom"), |ui| self.zoom_menu(ui, config));
         });
@@ -1360,7 +1375,7 @@ impl App {
         }
     }
 
-    /// Brightness, contrast and anti-haze. The picture follows the sliders at once;
+    /// Brightness, contrast, anti-haze and motion strength. The picture follows the sliders at once;
     /// the settings file is written when the dialog closes.
     fn picture_dialog(&mut self, ctx: &egui::Context, config: &Config) {
         if !self.picture_dialog {
@@ -1368,6 +1383,7 @@ impl App {
         }
         let mut look = config.look;
         let mut haze = config.haze;
+        let mut motion = config.motion;
         let mut done = false;
         let (anchor, offset, _) = dialog_place(ctx);
         egui::Window::new(tr("Picture"))
@@ -1386,6 +1402,9 @@ impl App {
                     ui.label(tr("Anti-haze"));
                     ui.add(egui::Slider::new(&mut haze.strength, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %"));
                     ui.end_row();
+                    ui.label(tr("Motion"));
+                    ui.add(egui::Slider::new(&mut motion.strength, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %"));
+                    ui.end_row();
                 });
                 ui.add_space(4.0);
                 ui.weak(tr("Window and stream; recordings keep the camera's picture."));
@@ -1395,13 +1414,15 @@ impl App {
                     if ui.button(tr("Reset")).clicked() {
                         look = Look { palette: look.palette, ..Look::default() };
                         haze = Default::default();
+                        motion.strength = crate::motion::Settings::default().strength;
                     }
                 });
             });
-        if look != config.look || haze != config.haze {
+        if look != config.look || haze != config.haze || motion != config.motion {
             self.engine.configure_live(|c| {
                 c.look = look;
                 c.haze = haze;
+                c.motion.strength = motion.strength;
             });
         }
         if done || ctx.input(|i| i.key_pressed(Key::Escape)) {

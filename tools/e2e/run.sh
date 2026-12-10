@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -57,6 +57,17 @@ make_focus() {
     -i "testsrc2=size=1280x720:rate=30" -frames:v 360 \
     -vf "gblur=sigma=5:enable='lt(t,4)',gblur=sigma=1.2:enable='gte(t,8)'" \
     -c:v mjpeg -q:v 3 -pix_fmt yuvj422p -huffman default -f mjpeg "$src/720p30-focus.mjpeg"
+}
+
+# 720p30 MJPEG of a still, slightly noisy grey scene with a small light
+# square crossing it slowly, and a smaller one swaying a few pixels.
+make_moving() {
+  [ -s "$src/720p30-moving.mjpeg" ] || ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "color=c=0x60686e:size=1280x720:rate=30" \
+    -f lavfi -i "color=c=0xd8d8d0:size=36x36:rate=30" \
+    -f lavfi -i "color=c=0x8a9096:size=60x60:rate=30" \
+    -filter_complex "[0][1]overlay=x='100+45*t':y=330[a];[a][2]overlay=x='900+3*sin(2*PI*1.2*t)':y=200,noise=alls=6:allf=t,format=yuvj422p" \
+    -frames:v 450 -c:v mjpeg -q:v 3 -huffman default -f mjpeg "$src/720p30-moving.mjpeg"
 }
 
 source=pattern; fps=30; script='live:600'; xw="--xwayland"; limit=60; extra=""
@@ -180,6 +191,14 @@ stream_key = \"testkey\""
             extra='
 [haze]
 strength = 0' ;;
+  motion)   make_moving; source="$src/720p30-moving.mjpeg"; rtmp_port=$(free_port)
+            cfg="auto_record = \"off\"
+aspect = \"16:9\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\""
+            extra='
+[motion]
+strength = 50' ;;
   focus)    make_focus; source="$src/720p30-focus.mjpeg"; rtmp_port=$(free_port)
             cfg="auto_record = \"off\"
 aspect = \"16:9\"
@@ -404,6 +423,21 @@ case "$run" in
     x key h; sleep 1.5; shot off                      # after 100 % comes off
     x close; wait \$app
     wait \$server ;;
+  motion)
+    # M: highlight what moves, then magnify, then off; the stream carries it.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; sleep 2; shot still
+    x key m; sleep 3; shot highlight
+    x key l; sleep 4; x key l; sleep 1                # the stream, highlighted
+    x key m; sleep 3; shot magnify
+    x rclick 0.3 0.05; sleep 1
+    x move 0.344 0.668; sleep 0.7; x move 0.62 0.668; sleep 0.3
+    x move 0.62 0.926; sleep 1; shot motion-menu      # Picture > Motion
+    x key Escape; sleep 0.3; x key Escape; sleep 0.3; x key Escape; sleep 0.5
+    x key m; sleep 1.5; shot off
+    x close; wait \$app
+    wait \$server ;;
   focus)
     # P turns focus assist on; the source's focus goes blurred, sharp, soft.
     ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
@@ -497,6 +531,20 @@ for name in ["hazy", "haze-50", "haze-100", "off", "frame-from-stream"]:
     w, h = im.size
     box = im.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
     print(f"spread {name}: {ImageStat.Stat(box).stddev[0]:.1f}")
+PY2
+fi
+if [ "$run" = motion ]; then
+  [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 4 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+  python3 - "$out" <<'PY2'
+import sys, os
+from PIL import Image
+out = sys.argv[1]
+for name in ["still", "highlight", "magnify", "off", "frame-from-stream"]:
+    path = os.path.join(out, name + ".png")
+    if os.path.exists(path):
+        im = Image.open(path).convert("RGB")
+        marked = sum(1 for r, g, b in im.get_flattened_data() if r > 180 and g > 160 and b < 90)
+        print(f"marked pixels {name}: {marked}")
 PY2
 fi
 if [ "$run" = focus ]; then

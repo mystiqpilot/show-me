@@ -22,6 +22,7 @@ right-click menu (on a phone: touch and hold).
 | Next thermal palette | `T` |
 | Anti-haze: 25, 50, 75, 100 %, off | `H` |
 | Focus assist on / off | `P` |
+| Motion: highlight, magnify, off | `M` |
 | Window frame off / on | `B` |
 | Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
@@ -108,7 +109,7 @@ red border. Where it goes:
 **Picture** (menu): *Picture settings…* (brightness, contrast, anti-haze strength), a *Thermal
 palette* that turns the picture into grey levels and colours them as thermal cameras do (White
 hot, Black hot, Ironbow, Rainbow, Rainbow HC, Lava, Arctic, Sepia; `T` steps through them), a
-custom *Shader*, *Focus assist* with its *Peaking colour*, and *Anti-haze*. All of them change
+custom *Shader*, *Focus assist* with its *Peaking colour*, *Anti-haze* and *Motion*. All of them change
 the window and the stream; **recordings keep the camera's own picture**.
 
 **Focus assist** (`P`): for setting a lens. The sharpest edges of the picture glow in a colour
@@ -119,6 +120,15 @@ Zoom in to measure a smaller part. A click on the meter starts the best value ov
 counts edges above the picture's noise (Tenengrad), so it means something only against itself:
 it changes with the scene and the light. Peaking reaches the stream too; the meter stays in the
 window.
+
+**Motion** (`M`), for a camera standing still. *Highlight what moves* learns the still scene and
+how much each part of it usually wavers (water, leaves, noise), then marks in yellow what differs
+from it by more; something that stops, or the place a thing left, fades out within a second or
+two. *Magnify small movements* raises slow changes of brightness (about 0.5 to 4 per second), so
+swaying, breathing or a slight drift shows larger; big movements pass as they are, with a short
+trail. The strength (sensitivity for the first, gain for the second) is a slider in *Picture
+settings*. The window and the stream each keep their own picture of the scene, so turning motion
+on or changing the source starts it over.
 
 **Anti-haze** (`H`, or *Picture → Anti-haze* with 25 to 100 %): for fog, haze and smoke. It
 first takes the veil off (the dark-channel prior: it estimates the haze's colour and how thick
@@ -247,7 +257,8 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 `clock_position`, `in_stream`, `in_recordings`, `subtitles`). `radius` and `border` are in
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
 look. Brightness, contrast and palette are in a `[look]` table, anti-haze in `[haze]`
-(`strength`, 0 to 100), focus assist in `[focus]` (`on`, `colour`), the chosen shader in `shader`,
+(`strength`, 0 to 100), focus assist in `[focus]` (`on`, `colour`), motion in `[motion]` (`mode` off, highlight or
+magnify, `strength` 0 to 100, `colour` of the marks), the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
 `in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
 `[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as

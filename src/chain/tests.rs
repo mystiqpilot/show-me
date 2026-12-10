@@ -144,3 +144,73 @@ fn peaking_paints_the_sharp_edges_only() {
     // Away from the edges the picture is as it was.
     assert_eq!(out.pixels[64 * 20 + 3], picture.pixels[64 * 20 + 3]);
 }
+
+/// A grey scene with a slightly noisy texture and a light square at `x`.
+fn scene(x: usize, seed: u32) -> Picture {
+    let (w, h) = (160, 96);
+    let mut state = seed.wrapping_mul(2654435761).max(1);
+    let pixels = (0..w * h)
+        .map(|i| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let (px, py) = (i % w, i / w);
+            let base = 90 + ((px / 10 + py / 10) % 2) as u8 * 30 + (state % 5) as u8;
+            if (x..x + 16).contains(&px) && (40..56).contains(&py) { Color32::from_gray(220) } else { Color32::from_gray(base) }
+        })
+        .collect();
+    Picture { width: w, height: h, pixels }
+}
+
+fn motion(mode: crate::motion::Mode) -> Tools {
+    Tools { motion: crate::motion::Settings { mode, ..Default::default() }, ..Tools::default() }
+}
+
+#[test]
+fn motion_highlight_marks_what_moved_only() {
+    let Some(mut gpu) = gpu() else { return };
+    let tools = motion(crate::motion::Mode::Highlight);
+    let start = Instant::now();
+    let step = std::time::Duration::from_millis(33);
+    // Two seconds of a still scene with its noise, then the square moves.
+    for i in 0..60 {
+        let picture = scene(20, i);
+        let f = Frame { ts: start + step * i, ..frame(&picture, tools, None, None) };
+        gpu.process(&f).expect("runs");
+    }
+    let moved = scene(90, 99);
+    let out = gpu.process(&Frame { ts: start + step * 60, ..frame(&moved, tools, None, None) }).expect("runs");
+    let yellow = |p: &Color32| p.r() > 150 && p.g() > 130 && p.b() < 90;
+    let count = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| yellow(&out.pixels[y * 160 + x])).count()
+    };
+    // Where it is now and where it was both differ from the background.
+    assert!(count(92..104, 42..54) > 100, "new place: {}", count(92..104, 42..54));
+    assert!(count(22..34, 42..54) > 100, "old place: {}", count(22..34, 42..54));
+    // The still, noisy rest is left alone.
+    assert!(count(120..160, 0..30) < 20, "still part: {}", count(120..160, 0..30));
+}
+
+#[test]
+fn motion_magnify_leaves_a_still_picture_alone_and_raises_a_slow_change() {
+    let Some(mut gpu) = gpu() else { return };
+    let tools = motion(crate::motion::Mode::Magnify);
+    let start = Instant::now();
+    let step = std::time::Duration::from_millis(33);
+    let flat = |v: u8| Picture { width: 64, height: 64, pixels: vec![Color32::from_gray(v); 64 * 64] };
+    let mut last = None;
+    for i in 0..30 {
+        let still = flat(120);
+        last = gpu.process(&Frame { ts: start + step * i, ..frame(&still, tools, None, None) });
+    }
+    assert_eq!(last.expect("runs").pixels[32 * 64 + 32].r(), 120);
+    // Then the brightness rises by 8 steps within a tenth of a second: the
+    // band-pass sees it and the output moves by much more than 8.
+    let mut out = None;
+    for i in 30..33 {
+        let brighter = flat(128);
+        out = gpu.process(&Frame { ts: start + step * i, ..frame(&brighter, tools, None, None) });
+    }
+    let v = out.expect("runs").pixels[32 * 64 + 32].r();
+    assert!(v > 140, "magnified to {v}");
+}

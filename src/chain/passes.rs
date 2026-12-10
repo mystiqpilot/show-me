@@ -2,9 +2,10 @@
 //! sampler and eight vec4 uniforms (`common.wgsl`), and the tools' GPU state.
 
 use std::borrow::Cow;
+use std::time::Instant;
 
 use crate::effect::{draw, make_pipeline};
-use crate::haze;
+use crate::{haze, motion};
 
 const COMMON: &str = include_str!("common.wgsl");
 const HAZE: &str = include_str!("haze.wgsl");
@@ -222,5 +223,97 @@ impl HazeGpu {
         self.downwards.draw(device, queue, encoder, sampler, base, &[qb], &[air, at, tools, blur(0.0, 1.0 / q[1])]);
         let full = [texel[0], texel[1], size.0 as f32, size.1 as f32];
         self.apply.draw(device, queue, encoder, sampler, target, &[source, coeff, base, &self.curves.1], &[air, full, tools]);
+    }
+}
+
+const MOTION: &str = include_str!("motion.wgsl");
+
+/// Motion's state between frames: two textures of a smaller size, one
+/// read and the other written each frame.
+pub struct MotionGpu {
+    update: Pass,
+    show: Pass,
+    float: wgpu::TextureFormat,
+    state: Option<MotionState>,
+}
+
+struct MotionState {
+    /// Picture size and mode the state belongs to.
+    key: ((u32, u32), motion::Mode),
+    views: [wgpu::TextureView; 2],
+    small: (u32, u32),
+    newest: usize,
+    last: Instant,
+}
+
+impl MotionGpu {
+    pub fn new(device: &wgpu::Device, float: wgpu::TextureFormat) -> MotionGpu {
+        MotionGpu {
+            update: Pass::new(device, MOTION, "update", 2, float),
+            show: Pass::new(device, MOTION, "show", 2, crate::effect::OUTPUT_FORMAT),
+            float,
+            state: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        sampler: &wgpu::Sampler,
+        settings: motion::Settings,
+        ts: Instant,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        let magnify = settings.mode == motion::Mode::Magnify;
+        let block = if magnify { 4 } else { 2 };
+        let key = (size, settings.mode);
+        let mut fresh = self.state.as_ref().is_none_or(|s| s.key != key);
+        if fresh {
+            let small = (size.0.div_ceil(block), size.1.div_ceil(block));
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let views = [
+                texture(device, "show-me motion a", small, self.float, usage).1,
+                texture(device, "show-me motion b", small, self.float, usage).1,
+            ];
+            self.state = Some(MotionState { key, views, small, newest: 0, last: ts });
+        }
+        let state = self.state.as_mut().expect("made above");
+        let dt = ts.saturating_duration_since(state.last).as_secs_f32();
+        // After a pause the old state means nothing.
+        fresh |= dt > 1.0;
+        let dt = dt.min(0.25);
+        state.last = ts;
+
+        let amount = settings.amount();
+        let mode = if magnify { 2.0 } else { 1.0 };
+        let rates = if magnify {
+            let tau = |hz: f32| 1.0 / (std::f32::consts::TAU * hz);
+            [motion::rate(dt, tau(motion::BAND.1)), motion::rate(dt, tau(motion::BAND.0)), 0.0, 0.0]
+        } else {
+            [motion::rate(dt, motion::BACKGROUND), motion::rate(dt, motion::WAVER), 1.0 - motion::rate(dt, motion::MARK), motion::rate(dt, motion::SETTLE)]
+        };
+        let (width, height) = size;
+        let texel = [1.0 / width as f32, 1.0 / height as f32];
+        let (read, write) = (state.newest, 1 - state.newest);
+        let update = [
+            [mode, if fresh { 1.0 } else { 0.0 }, amount, block as f32],
+            [texel[0], texel[1], state.small.0 as f32, state.small.1 as f32],
+            rates,
+        ];
+        self.update.draw(device, queue, encoder, sampler, &state.views[write], &[source, &state.views[read]], &update);
+        let colour = settings.colour.rgb();
+        let show = [
+            [mode, 0.0, amount, block as f32],
+            [texel[0], texel[1], width as f32, height as f32],
+            [0.0; 4],
+            [colour[0], colour[1], colour[2], motion::gain(amount)],
+        ];
+        self.show.draw(device, queue, encoder, sampler, target, &[source, &state.views[write]], &show);
+        state.newest = write;
     }
 }
