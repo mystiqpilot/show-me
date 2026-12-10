@@ -138,6 +138,7 @@ fn prepare_of(pre: Option<&Value>, input_size: Option<(usize, usize)>) -> Prepar
 
 impl Model {
     pub fn load(environment: &Environment, files: &Files, threads: usize) -> Result<Model, String> {
+        log::debug!("detection: loading {}", files.onnx.display());
         let session = Session::builder(environment)
             .and_then(|b| b.with_optimization_level(GraphOptimizationLevel::Level3).map_err(Into::into))
             .and_then(|b| b.with_intra_threads(threads).map_err(Into::into))

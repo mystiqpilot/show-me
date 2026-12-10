@@ -50,7 +50,10 @@ pub fn resolve(model: &str, file: &str, progress: Progress) -> Result<Files, Str
     match fetch(model, file, &folder, progress) {
         Ok(files) => Ok(files),
         // Offline: what was fetched before.
-        Err(e) => cached(&folder, file).ok_or(e),
+        Err(e) => {
+            log::info!("detection: {e}; trying the copy fetched before");
+            cached(&folder, file).ok_or(e)
+        }
     }
 }
 
@@ -112,6 +115,9 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(20)))
+        // A connection that stops sending fails instead of hanging: a model
+        // fetched before is then used as it is.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent(concat!("show-me/", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent()
@@ -119,8 +125,12 @@ fn agent() -> ureq::Agent {
 
 fn fetch(id: &str, file: &str, folder: &Path, progress: Progress) -> Result<Files, String> {
     let agent = agent();
+    log::debug!("detection: asking the Hub about {id}");
     let info: Value = agent
         .get(&format!("{HUB}/api/models/{id}?blobs=true"))
+        .config()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
         .call()
         .map_err(|e| format!("{id}: {e}"))?
         .body_mut()
@@ -136,6 +146,7 @@ fn fetch(id: &str, file: &str, folder: &Path, progress: Progress) -> Result<File
                 .collect()
         })
         .unwrap_or_default();
+    log::debug!("detection: the Hub lists {} files of {id}", siblings.len());
     let names: Vec<String> = siblings.iter().map(|(n, _)| n.clone()).collect();
     let onnx = pick(&names, file).ok_or_else(|| {
         if file.trim().is_empty() {
