@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: MystiqPilot.ShowMe
+PackageVersion: "{{VERSION}}"
+PackageLocale: en-US
+Publisher: Mystiq Pilot
+PublisherUrl: https://github.com/mystiqpilot
+PublisherSupportUrl: https://github.com/mystiqpilot/show-me/issues
+Author: Mystiq Pilot
+PackageName: Show Me
+PackageUrl: https://github.com/mystiqpilot/show-me
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/mystiqpilot/show-me/blob/main/LICENSE
+ShortDescription: Low-delay UVC video viewer and per-flight recorder for FPV pilots.
+Description: |-
+  A bare window that shows a UVC video source (an analog 5.8 GHz USB receiver, an HDMI capture
+  dongle on digital goggles, any webcam-class device) with as little delay as possible, and
+  records it: one file per flight if you want, started by hand, on connect or by the signal.
+  It can also stream over RTMP or RTMPS. There are no panels: everything is in the right-click
+  menu. Recording and streaming use ffmpeg, which winget installs with it.
+Moniker: show-me
+Tags:
+- fpv
+- drone
+- uvc
+- video
+- capture
+- recorder
+- low-latency
+- rtmp
+- streaming
+ReleaseNotesUrl: "https://github.com/mystiqpilot/show-me/releases/tag/v{{VERSION}}"
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

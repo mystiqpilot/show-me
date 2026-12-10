@@ -144,21 +144,40 @@ up to 2500 gives a sharper picture on a link that is good all the time.
 Recording and streaming are done by `ffmpeg`, which the app starts in the background. The
 picture itself does not need it.
 
-- Linux: install `ffmpeg` from the distribution.
-- Windows: the release zip has an `ffmpeg.exe` next to `show-me.exe`, built for what Show Me
-  needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no Quick Sync). Without it, put any
-  `ffmpeg.exe` there (an unpacked ffmpeg archive in a folder there works too), or install it
-  with `winget install ffmpeg`, Scoop or Chocolatey. The one next to the app is used first. The
-  app also finds an ffmpeg installed while it is running, without a restart.
+- Linux: the AppImage has its own `ffmpeg`, built for what Show Me needs (x264, NVENC and AMF
+  H.264, PulseAudio input, RTMP/RTMPS). It needs the PulseAudio client library
+  (`libpulse.so.0`), which desktop systems have, PipeWire ones too. With the `.tar.gz`
+  package, install `ffmpeg` from the distribution.
+- Windows: the portable zip (`show-me-<version>-windows-x86_64.zip`) has an `ffmpeg.exe` next
+  to `show-me.exe`, built for what Show Me needs (x264, NVENC and AMF H.264, RTMP/RTMPS; no
+  Quick Sync). Without it, put any `ffmpeg.exe` there (an unpacked ffmpeg archive in a folder
+  there works too), or install it with `winget install ffmpeg`, Scoop or Chocolatey. The one
+  next to the app is used first. The app also finds an ffmpeg installed while it is running,
+  without a restart. The `-winget.zip` is the same program without `ffmpeg.exe`, for the winget
+  package, which installs ffmpeg (`Gyan.FFmpeg`) with it.
 - Anywhere else: `ffmpeg = 'D:\tools\ffmpeg.exe'` in the settings file (single quotes keep the backslashes).
 
 A working hardware H.264 encoder (NVENC, Quick Sync, AMF) is found and used automatically,
 otherwise x264.
 
-## Linux menu entry
+## Linux: AppImage or package
 
-The Linux package has `show-me.desktop` and `show-me.png` beside the program. To get Show Me
-into the application menu, and its icon onto the window under Wayland:
+`show-me-<version>-x86_64.AppImage` is the whole program in one file, ffmpeg included. Make it
+executable and start it:
+
+```bash
+chmod +x show-me-*-x86_64.AppImage
+./show-me-*-x86_64.AppImage
+```
+
+It runs on glibc 2.31 and newer (Ubuntu 20.04 and later) without installing anything; systems
+without FUSE can start it with `--appimage-extract-and-run`. It carries update information, so
+AppImageUpdate or AppImageLauncher can update it from the GitHub releases; AppImageLauncher
+also puts it into the application menu.
+
+The `.tar.gz` package has the program alone, with `show-me.desktop` and `show-me.png` beside
+it (ffmpeg comes from the distribution). To get Show Me into the application menu, and its icon
+onto the window under Wayland:
 
 ```bash
 install -Dm755 show-me ~/.local/bin/show-me
@@ -252,8 +271,12 @@ any later version: see `LICENSE`.
   one change so that an unplugged camera ends the read instead of hanging it (`VENDORED.md`).
 - The Android APK carries an ffmpeg program built with x264 (GPL) and mbedTLS (Apache-2.0)
   by `android/ffmpeg/build.sh`.
-- The Windows zip carries an `ffmpeg.exe` built with x264 and the NVENC and AMF headers (MIT)
-  by `tools/ffmpeg-windows.sh`, from the same ffmpeg and x264 sources.
+- The portable Windows zip carries an `ffmpeg.exe` built with x264 and the NVENC and AMF
+  headers (MIT) by `tools/ffmpeg-windows.sh`, from the same ffmpeg and x264 sources.
+- The Linux AppImage carries an ffmpeg built with x264, mbedTLS and the NVENC and AMF headers
+  by `tools/ffmpeg-linux.sh`, from the same sources; it is packed with appimagetool and the
+  AppImage runtime (MIT).
+- `packaging/winget/` has the winget manifests that `tools/release.sh` fills for each release.
 
 ## Fonts
 

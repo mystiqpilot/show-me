@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
+
+PackageIdentifier: MystiqPilot.ShowMe
+PackageVersion: "{{VERSION}}"
+PackageLocale: uk-UA
+Publisher: Mystiq Pilot
+Author: Mystiq Pilot
+PackageName: Show Me
+License: GPL-3.0-or-later
+ShortDescription: Показує відео з UVC-пристрою з мінімальною затримкою й записує кожен FPV-політ в окремий файл.
+Description: |-
+  Просте вікно, яке показує відео з UVC-пристрою (аналоговий USB-приймач 5,8 ГГц, HDMI-карта
+  захоплення для цифрових окулярів, будь-який пристрій класу вебкамери) з якомога меншою
+  затримкою та записує його: за бажання кожен політ в окремий файл. Запис починається вручну,
+  під час підключення або за наявності сигналу. Також є трансляція через RTMP або RTMPS.
+  Панелей немає: усе в меню правої кнопки миші. Для запису й трансляції потрібен ffmpeg, і
+  winget встановлює його разом із програмою.
+Tags:
+- fpv
+- дрон
+- uvc
+- відео
+- захоплення-відео
+- запис
+- трансляція
+ReleaseNotesUrl: "https://github.com/mystiqpilot/show-me/releases/tag/v{{VERSION}}"
+ManifestType: locale
+ManifestVersion: 1.28.0

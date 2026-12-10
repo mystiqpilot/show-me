@@ -2,14 +2,26 @@
 # Builds the release files into dist/:
 #
 #   show-me-<version>-linux-x86_64.tar.gz     program, menu entry and icon, README, licences
-#   show-me-<version>-windows-x86_64.zip      the same for Windows
+#   show-me-<version>-x86_64.AppImage         Linux program with its own ffmpeg, one file
+#   show-me-<version>-x86_64.AppImage.zsync   update data for AppImageUpdate and the like
+#   show-me-<version>-windows-x86_64.zip      portable Windows folder, ffmpeg.exe included
+#   show-me-<version>-windows-x86_64-winget.zip   the same without ffmpeg.exe and without a
+#                                             top folder, for winget (which installs ffmpeg)
 #   show-me-<version>-android.apk             arm64-v8a and x86_64
 #   SHA256SUMS.txt
+#   winget/manifests/m/MystiqPilot/ShowMe/<version>/   winget manifests for the winget zip,
+#                                             filled from packaging/winget/ (not uploaded)
 #
 #   tools/release.sh
 #
 # Needs what the normal builds need (see README), plus zig and cargo-zigbuild
-# on the PATH for Linux and Windows, and android/ffmpeg/build.sh run before.
+# on the PATH for Linux and Windows, android/ffmpeg/build.sh,
+# tools/ffmpeg-windows.sh and tools/ffmpeg-linux.sh run before, and for the
+# AppImage: appimagetool (APPIMAGETOOL, default appimagetool-x86_64.AppImage or
+# appimagetool on the PATH), the AppImage type 2 runtime it embeds
+# (APPIMAGE_RUNTIME, default runtime-x86_64 next to appimagetool; pinned so the
+# build does not fetch the newest one) and zsyncmake. PyYAML and jsonschema let
+# it check the winget manifests (packaging/winget/check.py).
 #
 # The builder's name never reaches the release files. Run the script from a
 # checkout whose path has no user name in it (another mount or a copy outside
@@ -47,6 +59,18 @@ export XDG_CACHE_HOME="$neutral/cache" ZIG_GLOBAL_CACHE_DIR="$neutral/cache/zig"
 ndk_windres="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-windres"
 [ -z "${SHOWME_WINDRES:-}" ] && [ -x "$ndk_windres" ] && export SHOWME_WINDRES="$ndk_windres"
 
+# What the AppImage and the Windows zip take from earlier builds, checked
+# before the long compiles.
+windows_ffmpeg="$root/target/ffmpeg-win/ffmpeg.exe"
+[ -f "$windows_ffmpeg" ] || fail "no ffmpeg.exe: run /projects/show-me/tools/ffmpeg-windows.sh"
+linux_ffmpeg="$root/target/ffmpeg-linux/ffmpeg"
+[ -f "$linux_ffmpeg" ] || fail "no Linux ffmpeg: run /projects/show-me/tools/ffmpeg-linux.sh"
+appimagetool="${APPIMAGETOOL:-$(command -v appimagetool-x86_64.AppImage || command -v appimagetool || true)}"
+[ -n "$appimagetool" ] && [ -x "$appimagetool" ] || fail "no appimagetool (set APPIMAGETOOL)"
+appimage_runtime="${APPIMAGE_RUNTIME:-$(dirname "$appimagetool")/runtime-x86_64}"
+[ -f "$appimage_runtime" ] || fail "no AppImage runtime at $appimage_runtime (set APPIMAGE_RUNTIME)"
+command -v zsyncmake >/dev/null || fail "no zsyncmake (package zsync): the AppImage needs its .zsync file"
+
 # A build folder of its own: these flags differ from a normal build's and
 # would otherwise make both rebuild everything each time.
 export CARGO_TARGET_DIR="$neutral/build"
@@ -60,10 +84,6 @@ linux_bin="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/show-me"
 echo "== Windows x86_64"
 cargo zigbuild --release --target x86_64-pc-windows-gnu || fail "Windows build"
 windows_bin="$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/show-me.exe"
-# ffmpeg.exe for the zip, built through the neutral path (its configure line
-# stays inside the program): /projects/show-me/tools/ffmpeg-windows.sh
-windows_ffmpeg="$root/target/ffmpeg-win/ffmpeg.exe"
-[ -f "$windows_ffmpeg" ] || fail "no ffmpeg.exe: run /projects/show-me/tools/ffmpeg-windows.sh"
 
 echo "== Android"
 for abi in arm64-v8a x86_64; do
@@ -106,18 +126,21 @@ lines = [
     "| Phosphor Icons 2.1, regular (menu icons, cut down to the ones used) | MIT, see Phosphor-LICENSE.txt | https://github.com/phosphor-icons/core |",
     "| libuvc 0.0.7 (Android) | BSD-3-Clause | https://github.com/libuvc/libuvc |",
     "| libusb (Android) | LGPL-2.1-or-later | https://github.com/libusb/libusb |",
-    "| FFmpeg n8.1.3, as a separate program in the Android APK and as ffmpeg.exe in the Windows zip | GPL-3.0-or-later as configured | https://ffmpeg.org |",
-    "| x264, stable branch at b35605ace3ddf7c1a5d67a2eb553f034aef41d55 (inside both FFmpeg builds) | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 |",
-    "| Mbed TLS 3.6.8 (inside the Android FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
-    "| nv-codec-headers n12.1.14.0 (inside ffmpeg.exe) | MIT | https://github.com/FFmpeg/nv-codec-headers |",
-    "| AMF headers v1.5.3 (inside ffmpeg.exe) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/AMF |",
+    "| FFmpeg n8.1.3, as a separate program in the Android APK and in the Linux AppImage, and as ffmpeg.exe in the portable Windows zip | GPL-3.0-or-later as configured | https://ffmpeg.org |",
+    "| x264, stable branch at b35605ace3ddf7c1a5d67a2eb553f034aef41d55 (inside all three FFmpeg builds) | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 |",
+    "| Mbed TLS 3.6.8 (inside the Android FFmpeg and the AppImage's FFmpeg) | Apache-2.0 | https://github.com/Mbed-TLS/mbedtls |",
+    "| nv-codec-headers n12.1.14.0 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/FFmpeg/nv-codec-headers |",
+    "| AMF headers v1.5.3 (inside ffmpeg.exe and the AppImage's FFmpeg) | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/AMF |",
+    "| AppImage type 2 runtime, release 20251108 (the start of the AppImage file), statically linked with libfuse 3.15.0, squashfuse 0.5.2, zstd, zlib, mimalloc and musl | MIT; libfuse LGPL-2.1-only, squashfuse BSD-2-Clause, zstd BSD-3-Clause, zlib Zlib, mimalloc MIT, musl MIT | https://github.com/AppImage/type2-runtime |",
     "",
     "The scripts that build all of the above are in the Show Me repository at the tag of this",
     "release (https://github.com/mystiqpilot/show-me): android/ffmpeg/build.sh fetches FFmpeg",
     "(tag n8.1.3 of https://github.com/FFmpeg/FFmpeg), x264 (the commit above) and Mbed TLS",
-    "(tag mbedtls-3.6.8), and tools/ffmpeg-windows.sh builds ffmpeg.exe from the same FFmpeg and x264",
-    "sources with the two header packages above. Those sources, unchanged, are the",
-    "corresponding source of the FFmpeg programs shipped here.",
+    "(tag mbedtls-3.6.8); tools/ffmpeg-windows.sh builds ffmpeg.exe from the same FFmpeg and x264",
+    "sources with the two header packages above, and tools/ffmpeg-linux.sh builds the AppImage's",
+    "FFmpeg from the same FFmpeg, x264 and Mbed TLS sources with the same header packages. Those",
+    "sources, unchanged, are the corresponding source of the FFmpeg programs shipped here. The",
+    "winget zip carries no FFmpeg: winget installs its own ffmpeg package beside it.",
     "",
     "## Rust crates",
     "",
@@ -144,10 +167,57 @@ cp assets/icon/show-me-256.png "$stage/show-me.png"
 (cd "$dist/stage" && tar --owner=0 --group=0 --numeric-owner -czf "$dist/$name-linux-x86_64.tar.gz" "$name") || fail "tar"
 rm "$stage/show-me" "$stage/show-me.desktop" "$stage/show-me.png"
 
+echo "== AppImage"
+# The program needs only glibc; everything else it loads from the system at
+# run time (Wayland, X11, EGL, Vulkan), which an AppImage must not bundle. Its
+# own ffmpeg sits next to it in usr/bin, where the app looks first.
+appdir="$dist/stage/AppDir"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
+  "$appdir/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/share/doc/show-me"
+cp "$linux_bin" "$appdir/usr/bin/show-me"
+cp "$linux_ffmpeg" "$appdir/usr/bin/ffmpeg"
+cp assets/linux/show-me.desktop "$appdir/usr/share/applications/show-me.desktop"
+cp assets/icon/show-me-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/show-me.png"
+cp "$stage"/* "$appdir/usr/share/doc/show-me/"
+ln -s usr/bin/show-me "$appdir/AppRun"
+ln -s usr/share/applications/show-me.desktop "$appdir/show-me.desktop"
+ln -s usr/share/icons/hicolor/256x256/apps/show-me.png "$appdir/show-me.png"
+ln -s show-me.png "$appdir/.DirIcon"
+appimage="$name-x86_64.AppImage"
+# Update information: AppImageUpdate and the like fetch the .zsync file of the
+# latest GitHub release, uploaded next to the AppImage.
+update_info="gh-releases-zsync|mystiqpilot|show-me|latest|show-me-*-x86_64.AppImage.zsync"
+(cd "$dist" && ARCH=x86_64 VERSION="$version" APPIMAGE_EXTRACT_AND_RUN=1 \
+  "$appimagetool" --no-appstream --runtime-file "$appimage_runtime" -u "$update_info" \
+  "$appdir" "$appimage") || fail "AppImage"
+[ -f "$dist/$appimage.zsync" ] || fail "no $appimage.zsync next to the AppImage"
+
+echo "== Windows zips"
+# Portable: a folder with ffmpeg.exe beside the program, unpack and run.
 cp "$windows_bin" "$stage/show-me.exe"
 cp "$windows_ffmpeg" "$stage/ffmpeg.exe"
 (cd "$dist/stage" && zip -q -r -X "$dist/$name-windows-x86_64.zip" "$name") || fail "zip"
 rm "$stage/ffmpeg.exe"
+# winget: no ffmpeg.exe (the manifest makes winget install ffmpeg with it) and
+# no top folder, so the manifest's path to show-me.exe stays the same.
+winget_zip="$name-windows-x86_64-winget.zip"
+(cd "$stage" && zip -q -r -X "$dist/$winget_zip" .) || fail "winget zip"
+rm "$stage/show-me.exe"
+
+echo "== winget manifests"
+winget_dir="$dist/winget/manifests/m/MystiqPilot/ShowMe/$version"
+mkdir -p "$winget_dir"
+winget_sha="$(sha256sum "$dist/$winget_zip" | cut -d' ' -f1 | tr a-f A-F)"
+winget_url="https://github.com/mystiqpilot/show-me/releases/download/v$version/$winget_zip"
+for manifest in packaging/winget/*.yaml; do
+  sed -e "s|{{VERSION}}|$version|g" -e "s|{{INSTALLER_URL}}|$winget_url|g" \
+    -e "s|{{INSTALLER_SHA256}}|$winget_sha|g" "$manifest" > "$winget_dir/$(basename "$manifest")"
+done
+if python3 -c 'import jsonschema, yaml' 2>/dev/null; then
+  python3 packaging/winget/check.py "$winget_dir" --installer "$dist/$winget_zip" || fail "winget manifests"
+else
+  echo "release: PyYAML and jsonschema missing, winget manifests not checked" >&2
+fi
 
 cp "$apk" "$dist/$name-android.apk"
 rm -rf "$dist/stage"
@@ -157,10 +227,20 @@ check="$dist/.check"
 mkdir -p "$check"
 tar -xzf "$dist/$name-linux-x86_64.tar.gz" -C "$check"
 unzip -q -o "$dist/$name-windows-x86_64.zip" -d "$check/win"
+unzip -q -o "$dist/$winget_zip" -d "$check/winget"
 unzip -q -o "$dist/$name-android.apk" -d "$check/apk"
+(cd "$check" && "$dist/$appimage" --appimage-extract >/dev/null) || fail "cannot unpack the AppImage"
+cp -r "$dist/winget" "$check/winget-manifests"
 # The archives' own lists too (owner names, paths).
 tar -tvzf "$dist/$name-linux-x86_64.tar.gz" > "$check/tar-list.txt"
 unzip -Z "$dist/$name-windows-x86_64.zip" > "$check/zip-list.txt"
+unzip -Z "$dist/$winget_zip" > "$check/winget-zip-list.txt"
+unsquashfs -o "$("$dist/$appimage" --appimage-offset)" -lln "$dist/$appimage" > "$check/appimage-list.txt" 2>/dev/null ||
+  fail "cannot list the AppImage"
+# Files in the AppImage belong to root, not to the builder's numeric user.
+if awk 'NR > 1 && $2 !~ /^0\/0$/ { found = 1 } END { exit !found }' "$check/appimage-list.txt"; then
+  fail "AppImage files are not owned by 0/0 (see unsquashfs -lln)"
+fi
 if grep -r -a -l -i -e "$HOME" -e "$user" "$check" > "$dist/.leaks" 2>/dev/null && [ -s "$dist/.leaks" ]; then
   echo "builder paths found in:" >&2
   sed "s|$check/||" "$dist/.leaks" >&2
