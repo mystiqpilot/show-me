@@ -28,6 +28,8 @@ pub const WEBCAM: char = '\u{e9b2}';
 pub const FILM_SLATE: char = '\u{e8c2}';
 pub const FRAME_CORNERS: char = '\u{e626}';
 pub const PALETTE: char = '\u{e6c8}';
+/// Object detection: a box with handles.
+pub const BOUNDING_BOX: char = '\u{e6ce}';
 pub const BADGE: char = '\u{e6f6}';
 pub const APP_WINDOW: char = '\u{e5da}';
 pub const CHART_BAR: char = '\u{e150}';

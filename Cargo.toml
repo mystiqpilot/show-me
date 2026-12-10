@@ -48,6 +48,14 @@ naga = { version = "30", features = ["glsl-in", "wgsl-in"] }
 pollster = "1"
 # Half floats for the picture tools' statistics on the GPU; already in the tree.
 half = "2"
+# Object detection: ONNX Runtime loaded at run time (its library ships beside
+# the program, so a build needs nothing of it), models fetched from the
+# Hugging Face Hub over rustls with ring (no C toolchain beyond cc), and their
+# JSON configuration read. ort is a release candidate, hence the exact pin.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde_json = "1"
 
 # Desktop only: window system backends, clipboard, the window's place and size
 # kept between runs (persistence), folder dialog, signals.

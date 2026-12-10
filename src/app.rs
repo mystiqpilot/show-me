@@ -59,6 +59,15 @@ enum PromptTarget {
     OverlayText,
     StreamUrl,
     StreamKey,
+    DetectModel,
+    DetectClasses,
+}
+
+/// The detection dialog's fields until they are saved.
+struct DetectDraft {
+    model: String,
+    classes: String,
+    score: f32,
 }
 
 /// An image file being picked: a desktop's file dialog on its own thread,
@@ -128,6 +137,7 @@ pub struct App {
     /// Brightness, contrast and anti-haze are being set; changes show at
     /// once and are saved on "Done".
     picture_dialog: bool,
+    detect_dialog: Option<DetectDraft>,
     /// The images dialog is open: images on the picture can be moved and
     /// resized, the zoom and the frameless window's drag rest meanwhile.
     images_dialog: bool,
@@ -182,6 +192,7 @@ impl App {
             stream_dialog: None,
             overlay_dialog: None,
             picture_dialog: false,
+            detect_dialog: None,
             images_dialog: false,
             selected_image: None,
             image_pick: None,
@@ -333,6 +344,10 @@ impl App {
         }
         if pressed(Key::P) {
             self.toggle_focus(config);
+        }
+        if pressed(Key::D) {
+            let on = !config.detect.on;
+            self.engine.configure(|c| c.detect.on = on);
         }
         if pressed(Key::M) {
             let mode = config.motion.mode.next();
@@ -529,7 +544,7 @@ impl App {
     }
 
     fn dialog_open(&self) -> bool {
-        self.stream_dialog.is_some() || self.overlay_dialog.is_some() || self.picture_dialog || self.images_dialog
+        self.stream_dialog.is_some() || self.overlay_dialog.is_some() || self.picture_dialog || self.images_dialog || self.detect_dialog.is_some()
     }
 
     /// Shows or hides the OSD on screen. With nothing to show yet the
@@ -788,6 +803,27 @@ impl App {
             ui.menu_button(tr("Zoom"), |ui| self.zoom_menu(ui, config));
         });
         // Submenus keep the menu short enough for a small window.
+        ui.menu_button(row(icons::BOUNDING_BOX, tr("Detection")), |ui| {
+            let detect = &config.detect;
+            if ui.add(egui::Button::selectable(detect.on, tr("Detect objects")).shortcut_text(if platform::TOUCH { "" } else { "D" })).clicked() {
+                let on = !detect.on;
+                self.engine.configure(|c| c.detect.on = on);
+                ui.close();
+            }
+            let (mut in_window, mut in_stream) = (detect.in_window, detect.in_stream);
+            if ui.checkbox(&mut in_window, tr("Boxes in the window")).changed() {
+                self.engine.configure(|c| c.detect.in_window = in_window);
+            }
+            if ui.checkbox(&mut in_stream, tr("Boxes in the stream")).changed() {
+                self.engine.configure(|c| c.detect.in_stream = in_stream);
+            }
+            if ui.button(tr("Detection settings…")).clicked() {
+                self.detect_dialog =
+                    Some(DetectDraft { model: detect.model.clone(), classes: detect.classes.clone(), score: detect.score });
+                ui.close();
+            }
+            ui.weak(detect.model.as_str());
+        });
         ui.menu_button(row(icons::BADGE, tr("Overlay")), |ui| {
             let has_osd = !config.overlay.text.trim().is_empty() || config.overlay.clock != Clock::Off;
             let shown = config.overlay.show && has_osd;
@@ -1166,6 +1202,16 @@ impl App {
                     draft.key = text;
                 }
             }
+            PromptTarget::DetectModel => {
+                if let Some(draft) = &mut self.detect_dialog {
+                    draft.model = text;
+                }
+            }
+            PromptTarget::DetectClasses => {
+                if let Some(draft) = &mut self.detect_dialog {
+                    draft.classes = text;
+                }
+            }
         }
     }
 
@@ -1264,6 +1310,123 @@ impl App {
             && let Some(prompt) = platform::prompt_text(title, &value, password)
         {
             self.pending_prompt = Some((target, prompt));
+        }
+    }
+
+    /// The model, which classes to show and the least score.
+    fn detect_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.detect_dialog else { return };
+        let (mut save, mut close) = (false, false);
+        let mut ask: Ask = None;
+        let state = self.engine.shared.detect.state.lock().unwrap().clone();
+        let (anchor, offset, _) = dialog_place(ctx);
+        egui::Window::new(tr("Detection"))
+            .title_bar(!platform::TOUCH)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(anchor, offset)
+            .show(ctx, |ui| {
+                egui::Grid::new("detect-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label(tr("Model"));
+                    ui.horizontal(|ui| {
+                        if text_field(ui, &mut draft.model, crate::detect::DEFAULT_MODEL, false, 300.0) {
+                            ask = Some((PromptTarget::DetectModel, tr("Model"), draft.model.clone(), false));
+                        }
+                        if ui.button(tr("Default")).clicked() {
+                            draft.model = crate::detect::DEFAULT_MODEL.into();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(tr("Show"));
+                    if text_field(ui, &mut draft.classes, tr("everything, or e.g. person, car"), false, 300.0) {
+                        ask = Some((PromptTarget::DetectClasses, tr("Show"), draft.classes.clone(), false));
+                    }
+                    ui.end_row();
+                    ui.label(tr("Least score"));
+                    ui.add(egui::Slider::new(&mut draft.score, 5.0..=95.0).step_by(1.0).fixed_decimals(0).suffix(" %"));
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.weak(tr("A Hugging Face model id (owner/name) with ONNX files,\nor a .onnx file. Downloaded once, then kept."));
+                if let Some(text) = detect_state_text(&state) {
+                    ui.add_space(4.0);
+                    ui.label(text);
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    save = ui.button(tr("Save")).clicked();
+                    close = ui.button(tr("Cancel")).clicked();
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if save {
+            let model = draft.model.trim().to_owned();
+            let model = if model.is_empty() { crate::detect::DEFAULT_MODEL.to_owned() } else { model };
+            let (classes, score) = (draft.classes.trim().to_owned(), draft.score);
+            self.engine.configure(|c| {
+                c.detect.model = model;
+                c.detect.classes = classes;
+                c.detect.score = score;
+                c.detect.on = true;
+            });
+        }
+        if save || close {
+            self.detect_dialog = None;
+        }
+        if let Some((target, title, value, password)) = ask
+            && let Some(prompt) = platform::prompt_text(title, &value, password)
+        {
+            self.pending_prompt = Some((target, prompt));
+        }
+    }
+
+    /// Boxes around what detection found, and what it is doing while it has
+    /// nothing to show (loading, downloading, an error).
+    fn draw_detections(&self, painter: &egui::Painter, picture: Rect, config: &Config) {
+        let detect = &config.detect;
+        if !detect.on || !self.have_picture {
+            return;
+        }
+        let scale = if platform::TOUCH { 1.4 } else { 1.0 };
+        let state = self.engine.shared.detect.state.lock().unwrap().clone();
+        if let Some(text) = detect_state_text(&state).filter(|_| !matches!(state, crate::detect::State::Ready { .. })) {
+            let galley = painter.layout(text, FontId::proportional(13.0 * scale), Color32::WHITE, picture.width() * 0.8);
+            let at = pos2(picture.center().x - galley.size().x / 2.0, picture.min.y + 12.0);
+            let back = Rect::from_min_size(at, galley.size()).expand(6.0);
+            painter.rect_filled(back, 4.0, Color32::from_black_alpha(170));
+            painter.galley(at, galley, Color32::WHITE);
+        }
+        if !detect.in_window {
+            return;
+        }
+        let found = self.engine.shared.detect.found.lock().unwrap().clone();
+        let size = (self.picture_size[0], self.picture_size[1]);
+        let Some(found) = crate::detect::fresh(found, size) else { return };
+        let crop = match self.shown {
+            Shown::Crop(crop) => crop,
+            _ => Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        };
+        let to_screen = |x: f32, y: f32| {
+            pos2(
+                picture.min.x + (x - crop.min.x) / crop.width() * picture.width(),
+                picture.min.y + (y - crop.min.y) / crop.height() * picture.height(),
+            )
+        };
+        let painter = painter.with_clip_rect(picture);
+        for shown in &found.boxes {
+            let [r, g, b] = shown.colour;
+            let colour = Color32::from_rgb(r, g, b);
+            let area = Rect::from_min_max(to_screen(shown.rect[0], shown.rect[1]), to_screen(shown.rect[2], shown.rect[3]));
+            painter.rect_stroke(area, 0.0, Stroke::new(2.0 * scale, colour), StrokeKind::Inside);
+            let text = crate::detect::paint::label_text(shown);
+            let galley = painter.layout_no_wrap(text, FontId::proportional(13.0 * scale), Color32::BLACK);
+            let size = galley.size() + vec2(8.0, 2.0);
+            let top = if area.min.y - size.y >= picture.min.y { area.min.y - size.y } else { area.min.y };
+            let label = Rect::from_min_size(pos2(area.min.x.max(picture.min.x), top), size);
+            painter.rect_filled(label, 0.0, colour);
+            painter.galley(label.min + vec2(4.0, 1.0), galley, Color32::BLACK);
         }
     }
 
@@ -1798,6 +1961,8 @@ impl eframe::App for App {
         self.draw_images(&painter, picture, &config);
         self.track_mouse(&ctx, picture);
         // The badge being edited is shown as it is typed.
+        // Boxes under the OSD, as in the stream.
+        self.draw_detections(&painter, picture, &config);
         let badges = overlay::draw(&painter, picture, self.overlay_dialog.as_ref().unwrap_or(&config.overlay));
         self.overlays(&painter, rect, picture, &badges, &status, &config, frozen);
         let meter = self.draw_focus(&painter, picture, &badges, &config);
@@ -1824,6 +1989,7 @@ impl eframe::App for App {
         self.stream_dialog(&ctx);
         self.overlay_dialog(&ctx);
         self.picture_dialog(&ctx, &config);
+        self.detect_dialog(&ctx);
         self.images_dialog(&ctx, &config);
 
         // Hide the pointer over a full-screen picture once it rests.
@@ -1940,6 +2106,23 @@ fn text_field(ui: &mut egui::Ui, value: &mut String, hint: &str, password: bool,
         value.clone()
     };
     ui.add_sized([width, ui.spacing().interact_size.y], egui::Button::new(shown)).clicked()
+}
+
+/// What detection is doing, in words; `None` when it is off.
+fn detect_state_text(state: &crate::detect::State) -> Option<String> {
+    use crate::detect::State;
+    Some(match state {
+        State::Off => return None,
+        State::Loading => tr("Loading the detection model…").to_owned(),
+        State::Downloading { file, done, total } => {
+            let how_far = if *total > 0 { format!("{} %", done * 100 / total) } else { format!("{} MB", done >> 20) };
+            format!("{} {file}: {how_far}", tr("Downloading"))
+        }
+        State::Ready { classes, ms } => {
+            tr("{n} classes, {ms} ms a picture").replace("{n}", &classes.to_string()).replace("{ms}", &format!("{ms:.0}"))
+        }
+        State::Failed(why) => format!("{}: {why}", tr("Detection")),
+    })
 }
 
 /// A colour button with its name, for a colour kept as `#rrggbb` text.

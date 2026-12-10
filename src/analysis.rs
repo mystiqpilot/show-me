@@ -4,7 +4,7 @@
 //! The window and the stream use the newest statistics with whatever
 //! picture they show.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,20 @@ impl Slot {
     pub fn wake(&self) {
         self.ready.notify_all();
     }
+
+    /// Waits for the next picture; `None` once `shutdown` is set.
+    pub fn take(&self, shutdown: &AtomicBool) -> Option<Arc<Picture>> {
+        let mut held = self.picture.lock().unwrap();
+        loop {
+            if shutdown.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(picture) = held.take() {
+                return Some(picture);
+            }
+            held = self.ready.wait_timeout(held, Duration::from_millis(200)).unwrap().0;
+        }
+    }
 }
 
 /// Whether the settings ask for any statistics.
@@ -50,18 +64,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut focus_logged = Instant::now();
     let mut generation = 0;
     loop {
-        let picture = {
-            let mut held = shared.analysis.picture.lock().unwrap();
-            loop {
-                if shared.shutdown.load(Ordering::Relaxed) {
-                    return;
-                }
-                if let Some(picture) = held.take() {
-                    break picture;
-                }
-                held = shared.analysis.ready.wait_timeout(held, Duration::from_millis(200)).unwrap().0;
-            }
-        };
+        let Some(picture) = shared.analysis.take(&shared.shutdown) else { return };
         let (haze_amount, focus_on) = {
             let config = shared.config.lock().unwrap();
             (config.haze.amount(), config.focus.on)

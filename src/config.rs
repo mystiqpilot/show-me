@@ -223,6 +223,8 @@ pub struct Config {
     pub focus: crate::focus::Settings,
     /// Motion for a still camera: highlight what moves, or magnify it.
     pub motion: crate::motion::Settings,
+    /// Object detection with an ONNX model.
+    pub detect: crate::detect::Settings,
 }
 
 impl Default for Config {
@@ -256,6 +258,7 @@ impl Default for Config {
             haze: crate::haze::Settings::default(),
             focus: crate::focus::Settings::default(),
             motion: crate::motion::Settings::default(),
+            detect: crate::detect::Settings::default(),
         }
     }
 }

@@ -128,6 +128,8 @@ pub struct Shared {
     /// Pictures for the picture tools' statistics, and the newest statistics.
     pub analysis: analysis::Slot,
     pub stats: Mutex<Option<Arc<analysis::Stats>>>,
+    /// Object detection: its pictures, boxes and state.
+    pub detect: crate::detect::Shared,
     pub shutdown: AtomicBool,
 }
 
@@ -164,6 +166,7 @@ impl Engine {
             zoom: Mutex::new(zoom::Shown::Whole),
             analysis: analysis::Slot::default(),
             stats: Mutex::new(None),
+            detect: crate::detect::Shared::default(),
             shutdown: AtomicBool::new(false),
         });
         let repaint: Repaint = Arc::new(repaint);
@@ -194,7 +197,14 @@ impl Engine {
                 .spawn(move || analysis::run(shared))
                 .expect("spawn analysis thread")
         };
-        Engine { shared, tx, done, threads: vec![worker, decoder, analyser] }
+        let detector = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("detection".into())
+                .spawn(move || crate::detect::run(shared))
+                .expect("spawn detection thread")
+        };
+        Engine { shared, tx, done, threads: vec![worker, decoder, analyser, detector] }
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -229,6 +239,7 @@ impl Engine {
         self.shared.shutdown.store(true, Ordering::Relaxed);
         self.shared.raw_ready.notify_all();
         self.shared.analysis.wake();
+        self.shared.detect.slot.wake();
         // Completing a file takes a moment. A capture driver stuck inside a
         // read, though, must not keep the app open for ever.
         let _ = self.done.recv_timeout(Duration::from_secs(40));
@@ -271,9 +282,9 @@ fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
         let started = Instant::now();
         match decode::decode(&frame) {
             Ok(mut picture) => {
-                let (grace, look, analyse) = {
+                let (grace, look, analyse, detect) = {
                     let config = shared.config.lock().unwrap();
-                    (config.grace(), config.look, analysis::wanted(&config))
+                    (config.grace(), config.look, analysis::wanted(&config), crate::detect::wanted(&config))
                 };
                 // The detector judges the camera's picture, not the adjusted one.
                 let (live, metrics) =
@@ -304,6 +315,9 @@ fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
                 };
                 if analyse {
                     shared.analysis.give(picture.clone());
+                }
+                if detect {
+                    shared.detect.slot.give(picture.clone());
                 }
                 *shared.signal.lock().unwrap() = SignalState {
                     generation,
@@ -848,6 +862,7 @@ impl Worker {
                             mouse: shader::Mouse::default(),
                             zoom,
                             images,
+                            boxes: None,
                         }
                     });
                     self.shared.feeds.lock().unwrap().record = Some(feed);
@@ -937,7 +952,13 @@ impl Worker {
                     let shader = shared.shader.lock().unwrap().clone();
                     let mouse = *shared.mouse.lock().unwrap();
                     let stats = shared.stats.lock().unwrap().clone();
-                    feed::Inputs { overlay, tools, stats, shader, mouse, zoom, images }
+                    let boxes = {
+                        let detect = &shared.config.lock().unwrap().detect;
+                        detect.on && detect.in_stream
+                    }
+                    .then(|| shared.detect.found.lock().unwrap().clone())
+                    .flatten();
+                    feed::Inputs { overlay, tools, stats, shader, mouse, zoom, images, boxes }
                 });
                 self.shared.feeds.lock().unwrap().stream = Some(feed);
                 self.stream = Some(sink);

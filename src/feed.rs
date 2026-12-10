@@ -46,6 +46,8 @@ pub struct Inputs {
     pub zoom: zoom::Shown,
     /// The user's images this output shows.
     pub images: Vec<images::Item>,
+    /// Object detection's newest boxes, when this output shows them.
+    pub boxes: Option<Arc<crate::detect::Found>>,
 }
 
 struct Slot {
@@ -188,6 +190,12 @@ fn run(
             {
                 picture = Arc::new(done);
             }
+        }
+        // Boxes on the whole picture, so that zoom crops them with it.
+        if let Some(found) = crate::detect::fresh(inputs.boxes.clone(), (picture.width, picture.height))
+            && let Some(boxed) = crate::detect::paint::paint(&picture, &found)
+        {
+            picture = Arc::new(boxed);
         }
         // Zoomed after the effect and before the OSD, as in the window.
         if let Some(zoomed) = zoom::apply(&picture, &inputs.zoom) {

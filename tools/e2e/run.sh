@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion|detect
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -68,6 +68,15 @@ make_moving() {
     -f lavfi -i "color=c=0x8a9096:size=60x60:rate=30" \
     -filter_complex "[0][1]overlay=x='100+45*t':y=330[a];[a][2]overlay=x='900+3*sin(2*PI*1.2*t)':y=200,noise=alls=6:allf=t,format=yuvj422p" \
     -frames:v 450 -c:v mjpeg -q:v 3 -huffman default -f mjpeg "$src/720p30-moving.mjpeg"
+}
+
+# 720p30 MJPEG of a still photo with everyday objects (two cats, remotes, a
+# couch: COCO val2017 39769, CC BY 4.0, for local runs only).
+make_cats() {
+  [ -s "$src/cats.jpg" ] || curl -sSfL -o "$src/cats.jpg" http://images.cocodataset.org/val2017/000000039769.jpg
+  [ -s "$src/720p30-cats.mjpeg" ] || ffmpeg -hide_banner -loglevel error -y -loop 1 -i "$src/cats.jpg" \
+    -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuvj422p" \
+    -r 30 -frames:v 300 -c:v mjpeg -q:v 3 -huffman default -f mjpeg "$src/720p30-cats.mjpeg"
 }
 
 source=pattern; fps=30; script='live:600'; xw="--xwayland"; limit=60; extra=""
@@ -199,6 +208,16 @@ stream_key = \"testkey\""
             extra='
 [motion]
 strength = 50' ;;
+  detect)   make_cats; source="$src/720p30-cats.mjpeg"; rtmp_port=$(free_port); limit=400
+            # The model is fetched once into target/e2e-src/models and kept.
+            mkdir -p "$src/models" "$out/xdg/cache/show-me"; ln -s "$src/models" "$out/xdg/cache/show-me/models"
+            cfg="auto_record = \"off\"
+aspect = \"16:9\"
+stream_url = \"rtmp://127.0.0.1:$rtmp_port/live\"
+stream_key = \"testkey\""
+            extra='
+[detect]
+on = false' ;;
   focus)    make_focus; source="$src/720p30-focus.mjpeg"; rtmp_port=$(free_port)
             cfg="auto_record = \"off\"
 aspect = \"16:9\"
@@ -438,6 +457,21 @@ case "$run" in
     x key m; sleep 1.5; shot off
     x close; wait \$app
     wait \$server ;;
+  detect)
+    # D turns detection on: the model loads (downloads on the first run),
+    # boxes appear in the window and the stream.
+    ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 300 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
+      -c copy -y "$out/received.flv" > server.log 2>&1 & server=\$!
+    start_x11; sleep 2; x key d; sleep 1; shot loading
+    for i in \$(seq 1 240); do grep -q 'detection: [0-9]* ms' app.log && break; sleep 1; done
+    sleep 2; shot boxes
+    x key l; sleep 5; x key l; sleep 1                # the stream, with boxes
+    x rclick 0.3 0.05; sleep 1
+    x move 0.344 0.71; sleep 1; shot detect-menu      # Detection
+    x key Escape; sleep 0.3; x key Escape; sleep 0.5
+    x key d; sleep 1.5; shot off
+    x close; wait \$app
+    wait \$server ;;
   focus)
     # P turns focus assist on; the source's focus goes blurred, sharp, soft.
     ffmpeg -hide_banner -loglevel warning -listen 1 -timeout 40 -i "rtmp://127.0.0.1:$rtmp_port/live/testkey" \
@@ -532,6 +566,10 @@ for name in ["hazy", "haze-50", "haze-100", "off", "frame-from-stream"]:
     box = im.crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
     print(f"spread {name}: {ImageStat.Stat(box).stddev[0]:.1f}")
 PY2
+fi
+if [ "$run" = detect ]; then
+  echo "--- detection"; grep -o 'detection model.*\|detection: .*\|ONNX Runtime.*' "$out/app.log" | head -8
+  [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 3 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
 fi
 if [ "$run" = motion ]; then
   [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 4 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"

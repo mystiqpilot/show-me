@@ -23,6 +23,7 @@ right-click menu (on a phone: touch and hold).
 | Anti-haze: 25, 50, 75, 100 %, off | `H` |
 | Focus assist on / off | `P` |
 | Motion: highlight, magnify, off | `M` |
+| Object detection on / off | `D` |
 | Window frame off / on | `B` |
 | Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
@@ -137,6 +138,30 @@ the picture, raising fine detail as much as the curve raises contrast but leavin
 no bigger than the noise and big edges (no halos). One strength drives both. It runs on the
 graphics card; its measurements come from a small copy of the picture on a thread of their own,
 so the live picture never waits for them. On a clear picture 25 % is plenty.
+
+**Detection** (`D`, or *Detection → Detect objects*): a detection model finds objects in the
+picture and boxes them, with the class and how sure the model is (`cat 97 %`). *Boxes in the
+window* and *Boxes in the stream* choose where they show; recordings keep the camera's picture.
+*Detection settings…* takes the model, which classes to show (`person, car`; empty: all) and
+the least score. The model is a Hugging Face model id (`owner/name`) with ONNX files, a `.onnx`
+file or a folder; a Hub model is downloaded once into the cache folder (`show-me/models`) and
+used from there, also offline. The id filled in, `onnx-community/rtdetr_v2_r18vd-ONNX`, is the
+ONNX copy of RT-DETRv2 (R18, Apache-2.0), which knows the 80 everyday COCO classes; smaller and
+faster ones are, for example, `onnx-community/dfine_n_coco-ONNX` and `onnx-community/dfine_s_coco-ONNX`.
+
+Models of the Hub's object-detection kind work as they are: DETR, Conditional and Deformable
+DETR, RT-DETR, D-FINE, YOLOS, Table Transformer and others that give `logits` and `pred_boxes`
+(their `config.json` names the classes, `preprocessor_config.json` the input size). YOLO models
+exported to ONNX work too, raw (one row of scores per class) or end to end, with their class
+names from the model's own `names`. A repository with several `.onnx` files uses
+`onnx/model.onnx`; `file` in the settings file picks another (`onnx/model_int8.onnx`). Each model
+has its own licence: Ultralytics' YOLO models, for example, are AGPL-3.0.
+
+Detection runs on the processor on a thread of its own, always on the newest picture, so a slow
+model draws its boxes less often and a little late but never holds up the live picture. It
+needs ONNX Runtime, a library loaded when detection is first turned on, from beside the program
+(`onnxruntime.dll` on Windows, `libonnxruntime.so.1` on Linux, inside the APK on Android) or from
+`SHOWME_ONNXRUNTIME`; without it detection says so and the rest works as before.
 
 **Shaders**: picture effects that run on the graphics card. They live in a `shaders` folder
 next to the settings file (*Open shaders folder* in the menu), which starts with the built-in
@@ -258,7 +283,8 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
 look. Brightness, contrast and palette are in a `[look]` table, anti-haze in `[haze]`
 (`strength`, 0 to 100), focus assist in `[focus]` (`on`, `colour`), motion in `[motion]` (`mode` off, highlight or
-magnify, `strength` 0 to 100, `colour` of the marks), the chosen shader in `shader`,
+magnify, `strength` 0 to 100, `colour` of the marks), detection in `[detect]` (`on`, `model`,
+`file`, `classes`, `score` 0 to 100, `in_window`, `in_stream`), the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
 `in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
 `[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as
@@ -285,6 +311,10 @@ The release files are made by `tools/release.sh`, which GitHub Actions runs for 
 tag (`.github/workflows/release.yml`); the files land in a draft release. Release APKs are
 signed with Show Me's own key; a build signed with another key cannot update an installed
 release.
+
+Object detection needs ONNX Runtime beside the program; `tools/onnxruntime.sh linux windows
+android` fetches Microsoft's official build (MIT, checked against pinned hashes) into the build
+folders and the Android library folder. The release files do not carry it yet.
 
 ## Trying it without hardware
 

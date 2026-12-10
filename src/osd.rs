@@ -240,6 +240,15 @@ fn render(badge: &Badge, text: &BezPath, width: usize, height: usize) -> Option<
     Some(Layer { x: x0, y: y0, w, h, pixels })
 }
 
+/// Paints one badge with its text into an opaque picture (detection labels).
+pub fn paint_badge(picture: &mut Picture, badge: &Badge, text: &BezPath) {
+    let (w, h) = (picture.width, picture.height);
+    if let Some(layer) = render(badge, text, w, h) {
+        let dst: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut picture.pixels);
+        composite(&layer, dst, w, layer.x, layer.y);
+    }
+}
+
 /// Puts `layer` over opaque pixels: `out = src + dst * (1 - src alpha)`.
 fn composite(layer: &Layer, dst: &mut [[u8; 4]], dst_width: usize, dst_x: usize, dst_y: usize) {
     for row in 0..layer.h {
