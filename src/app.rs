@@ -10,7 +10,7 @@ use crossbeam_channel::Receiver;
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureOptions, Vec2, pos2, vec2};
 
 use crate::config::{Aspect, AutoRecord, Clock, Config, Corner, Overlay, Quality};
-use crate::effect::Effect;
+use crate::chain::{self, Chain, Tools};
 use crate::engine::{self, Cmd, Engine, Status, StreamState, VideoFrame};
 use crate::feed::FREEZE_AFTER;
 use crate::i18n::{self, Lang, tr};
@@ -103,13 +103,11 @@ pub struct App {
     last_picture_at: Instant,
     #[cfg(not(target_os = "android"))]
     window: WindowState,
-    /// The custom shader on the window's GPU, and the shader generation it
-    /// could not be built for (not tried again).
-    effect: Option<Effect>,
-    effect_failed: Option<u64>,
-    /// The effect's output as egui knows it, with the shader generation and
-    /// texture version it was registered for.
-    effect_texture: Option<(egui::TextureId, (u64, u64))>,
+    /// The picture tools and the custom shader on the window's GPU.
+    chain: Option<Chain>,
+    /// The chain's output as egui knows it, with the texture version it was
+    /// registered for.
+    effect_texture: Option<(egui::TextureId, u64)>,
     showing_effect: bool,
     /// Capture-to-draw delay, smoothed, in milliseconds.
     latency_ms: f32,
@@ -123,8 +121,8 @@ pub struct App {
     stream_dialog: Option<StreamDraft>,
     /// The badge being edited; shown live on the picture until "Done".
     overlay_dialog: Option<Overlay>,
-    /// Brightness and contrast are being set; changes show at once and are
-    /// saved on "Done".
+    /// Brightness, contrast and anti-haze are being set; changes show at
+    /// once and are saved on "Done".
     picture_dialog: bool,
     /// The images dialog is open: images on the picture can be moved and
     /// resized, the zoom and the frameless window's drag rest meanwhile.
@@ -166,8 +164,7 @@ impl App {
             last_picture_at: Instant::now(),
             #[cfg(not(target_os = "android"))]
             window,
-            effect: None,
-            effect_failed: None,
+            chain: None,
             effect_texture: None,
             showing_effect: false,
             latency_ms: 0.0,
@@ -189,14 +186,14 @@ impl App {
         }
     }
 
-    fn take_new_picture(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
+    fn take_new_picture(&mut self, ctx: &egui::Context, window: &eframe::Frame, config: &Config) {
         let Some(frame) = self.engine.shared.picture.lock().unwrap().take() else { return };
         self.last_picture_at = Instant::now();
         let latency = frame.ts.elapsed().as_secs_f32() * 1000.0;
         self.latency_ms =
             if self.latency_ms == 0.0 { latency } else { self.latency_ms * 0.9 + latency * 0.1 };
         let size = [frame.picture.width, frame.picture.height];
-        self.showing_effect = self.run_effect(window, &frame);
+        self.showing_effect = self.run_chain(window, &frame, config);
         if self.showing_effect {
             self.picture_size = size;
             self.have_picture = true;
@@ -213,35 +210,35 @@ impl App {
         self.have_picture = true;
     }
 
-    /// Runs the custom shader over the picture on the window's GPU. False
-    /// when there is none or it cannot run here: the picture is then shown
-    /// as it is.
-    fn run_effect(&mut self, window: &eframe::Frame, frame: &VideoFrame) -> bool {
+    /// Runs the picture tools and the custom shader over the picture on the
+    /// window's GPU. False when there is nothing to run or it cannot run
+    /// here: the picture is then shown as it is.
+    fn run_chain(&mut self, window: &eframe::Frame, frame: &VideoFrame, config: &Config) -> bool {
         let shader = self.engine.shared.shader.lock().unwrap().clone();
-        let (Some(shader), Some(gpu)) = (shader, window.wgpu_render_state()) else {
-            self.effect = None;
+        let tools = Tools::of(config);
+        let gpu = window.wgpu_render_state();
+        let (true, Some(gpu)) = (Chain::wanted(&tools, shader.as_ref()), gpu) else {
+            self.chain = None;
             return false;
         };
-        if self.effect.as_ref().is_none_or(|e| e.generation() != shader.generation) {
-            self.effect = None;
-            if self.effect_failed == Some(shader.generation) {
-                return false;
-            }
-            match Effect::new(&gpu.device, &shader) {
-                Ok(effect) => self.effect = Some(effect),
-                Err(e) => {
-                    log::warn!("shader: {e}");
-                    self.effect_failed = Some(shader.generation);
-                    self.engine.shared.status.lock().unwrap().toast = Some((Instant::now(), e));
-                    return false;
-                }
-            }
-        }
-        let Some(effect) = self.effect.as_mut() else { return false };
+        let stats = self.engine.shared.stats.lock().unwrap().clone();
         let mouse = *self.engine.shared.mouse.lock().unwrap();
-        let output = effect.run(&gpu.device, &gpu.queue, &frame.picture, frame.ts, mouse).clone();
-        let key = (shader.generation, effect.version);
-        if self.effect_texture.is_none_or(|(_, k)| k != key) {
+        let chain = self.chain.get_or_insert_with(|| Chain::new(&gpu.device, &gpu.adapter));
+        let frame = chain::Frame {
+            picture: &frame.picture,
+            ts: frame.ts,
+            tools,
+            stats: stats.as_deref(),
+            shader: shader.as_ref(),
+            mouse,
+        };
+        let output = chain.run(&gpu.device, &gpu.queue, &frame).cloned();
+        if let Some(e) = chain.error.take() {
+            self.engine.shared.status.lock().unwrap().toast = Some((Instant::now(), e));
+        }
+        let Some(output) = output else { return false };
+        let version = chain.version;
+        if self.effect_texture.is_none_or(|(_, v)| v != version) {
             let view = output.create_view(&Default::default());
             let mut renderer = gpu.renderer.write();
             let id = match self.effect_texture {
@@ -251,7 +248,7 @@ impl App {
                 }
                 None => renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear),
             };
-            self.effect_texture = Some((id, key));
+            self.effect_texture = Some((id, version));
         }
         true
     }
@@ -327,6 +324,10 @@ impl App {
         if pressed(Key::T) {
             let palette = config.look.palette.next();
             self.engine.configure(|c| c.look.palette = palette);
+        }
+        if pressed(Key::H) {
+            let strength = config.haze.next();
+            self.engine.configure(|c| c.haze.strength = strength);
         }
         if pressed(Key::B) && !platform::TOUCH {
             let frameless = !config.frameless;
@@ -620,7 +621,7 @@ impl App {
             }
         });
         ui.menu_button(row(icons::PALETTE, tr("Picture")), |ui| {
-            if ui.button(tr("Brightness and contrast…")).clicked() {
+            if ui.button(tr("Picture settings…")).clicked() {
                 self.picture_dialog = true;
                 ui.close();
             }
@@ -660,6 +661,19 @@ impl App {
                         ui.close();
                     }
                 }
+            });
+            ui.menu_button(tr("Anti-haze"), |ui| {
+                for strength in crate::haze::Settings::PRESETS {
+                    let label = if strength == 0.0 { tr("Off").to_owned() } else { format!("{strength:.0} %") };
+                    let chosen = (config.haze.strength - strength).abs() < 0.5;
+                    let button = egui::Button::selectable(chosen, label);
+                    let button = if platform::TOUCH { button } else { button.shortcut_text("H") };
+                    if ui.add(button).clicked() {
+                        self.engine.configure(|c| c.haze.strength = strength);
+                        ui.close();
+                    }
+                }
+                ui.weak(tr("Takes the veil off, then brings\nup local contrast. Window and stream."));
             });
             ui.menu_button(tr("Zoom"), |ui| self.zoom_menu(ui, config));
         });
@@ -1251,13 +1265,14 @@ impl App {
         }
     }
 
-    /// Brightness and contrast. The picture follows the sliders at once;
+    /// Brightness, contrast and anti-haze. The picture follows the sliders at once;
     /// the settings file is written when the dialog closes.
     fn picture_dialog(&mut self, ctx: &egui::Context, config: &Config) {
         if !self.picture_dialog {
             return;
         }
         let mut look = config.look;
+        let mut haze = config.haze;
         let mut done = false;
         let (anchor, offset, _) = dialog_place(ctx);
         egui::Window::new(tr("Picture"))
@@ -1273,6 +1288,9 @@ impl App {
                     ui.label(tr("Contrast"));
                     ui.add(egui::Slider::new(&mut look.contrast, -100.0..=100.0).step_by(1.0));
                     ui.end_row();
+                    ui.label(tr("Anti-haze"));
+                    ui.add(egui::Slider::new(&mut haze.strength, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %"));
+                    ui.end_row();
                 });
                 ui.add_space(4.0);
                 ui.weak(tr("Window and stream; recordings keep the camera's picture."));
@@ -1281,11 +1299,15 @@ impl App {
                     done = ui.button(tr("Done")).clicked();
                     if ui.button(tr("Reset")).clicked() {
                         look = Look { palette: look.palette, ..Look::default() };
+                        haze = Default::default();
                     }
                 });
             });
-        if look != config.look {
-            self.engine.configure_live(|c| c.look = look);
+        if look != config.look || haze != config.haze {
+            self.engine.configure_live(|c| {
+                c.look = look;
+                c.haze = haze;
+            });
         }
         if done || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.engine.save_config();
@@ -1588,7 +1610,7 @@ impl eframe::App for App {
         let status = self.engine.shared.status.lock().unwrap().clone();
         let config = self.engine.shared.config.lock().unwrap().clone();
 
-        self.take_new_picture(&ctx, frame);
+        self.take_new_picture(&ctx, frame, &config);
         // Without new pictures (device pulled, stalled) the last one stays,
         // marked as frozen.
         let frame_time = if status.fps > 1.0 { Duration::from_secs_f32(3.0 / status.fps) } else { Duration::ZERO };

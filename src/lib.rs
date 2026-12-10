@@ -4,14 +4,17 @@
 //! Desktop (Linux, Windows) starts in `desktop_main`, Android in
 //! `android_main`; both end up in the same `eframe` app.
 
+mod analysis;
 mod app;
 mod capture;
+mod chain;
 mod config;
 mod decode;
 mod effect;
 mod engine;
 mod feed;
 mod ffmpeg;
+mod haze;
 mod i18n;
 mod images;
 mod icons;

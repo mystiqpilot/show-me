@@ -2658,6 +2658,7 @@ dependencies = [
  "dirs",
  "eframe",
  "egui",
+ "half",
  "harfrust",
  "image",
  "jni 0.21.1",

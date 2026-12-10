@@ -10,8 +10,8 @@
 //! stream's rate, with a small mark that it is frozen, until new ones come.
 //!
 //! The stream always goes this way, so it shows what the window shows:
-//! brightness, contrast, thermal palette, the custom shader (run on a GPU
-//! device of the feed's own), the wheel zoom if asked and the OSD. A recording goes this way only
+//! brightness, contrast, thermal palette, anti-haze and the custom shader
+//! (run on a GPU device of the feed's own), the wheel zoom if asked and the OSD. A recording goes this way only
 //! when the OSD is to be burnt into it, and then takes the picture from
 //! before the adjustments, without the shader.
 
@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use crate::capture::{PixFmt, RawFrame};
 use crate::config::Overlay;
 use crate::decode::Picture;
-use crate::effect::Headless;
+use crate::analysis::Stats;
+use crate::chain::{self, Headless, Tools};
 use crate::ffmpeg::Feeder;
 use crate::osd;
 use crate::shader::{Compiled, Mouse};
@@ -36,6 +37,9 @@ pub const FREEZE_AFTER: Duration = Duration::from_millis(500);
 /// What a feed paints over each picture, read anew for every frame.
 pub struct Inputs {
     pub overlay: Overlay,
+    /// The built-in tools and their newest statistics.
+    pub tools: Tools,
+    pub stats: Option<Arc<Stats>>,
     pub shader: Option<Arc<Compiled>>,
     pub mouse: Mouse,
     /// The window's zoom, when this output carries it.
@@ -167,12 +171,20 @@ fn run(
         let now = chrono::Local::now().naive_local();
         let inputs = inputs();
         let mut picture = picture;
-        if let Some(shader) = &inputs.shader {
+        if chain::Chain::wanted(&inputs.tools, inputs.shader.as_ref()) {
             let device = gpu.get_or_insert_with(|| {
-                Headless::new().map_err(|e| log::warn!("{e}: the stream goes without the effect"))
+                Headless::new().map_err(|e| log::warn!("{e}: the stream goes without the effects"))
             });
+            let frame = chain::Frame {
+                picture: &picture,
+                ts,
+                tools: inputs.tools,
+                stats: inputs.stats.as_deref(),
+                shader: inputs.shader.as_ref(),
+                mouse: inputs.mouse,
+            };
             if let Ok(device) = device
-                && let Some(done) = device.process(shader, &picture, ts, inputs.mouse)
+                && let Some(done) = device.process(&frame)
             {
                 picture = Arc::new(done);
             }

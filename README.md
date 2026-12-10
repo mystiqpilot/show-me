@@ -20,6 +20,7 @@ right-click menu (on a phone: touch and hold).
 | Statistics (format, real frame rate, delay, signal measures) | `I` |
 | Show / hide the overlay on screen | `O` |
 | Next thermal palette | `T` |
+| Anti-haze: 25, 50, 75, 100 %, off | `H` |
 | Window frame off / on | `B` |
 | Move a window without frame | drag with the left button (`Ctrl`+drag while zoomed in); its edges resize it |
 
@@ -103,10 +104,19 @@ red border. Where it goes:
   as graphics, so it looks like the one on screen. *Burn into recordings* paints it into the
   video instead (the recording is then always re-encoded, also with *Original* quality).
 
-**Picture** (menu): *Brightness and contrast…*, a *Thermal palette* that turns the picture into
-grey levels and colours them as thermal cameras do (White hot, Black hot, Ironbow, Rainbow,
-Rainbow HC, Lava, Arctic, Sepia; `T` steps through them), and a custom *Shader*. All of them
-change the window and the stream; **recordings keep the camera's own picture**.
+**Picture** (menu): *Picture settings…* (brightness, contrast, anti-haze strength), a *Thermal
+palette* that turns the picture into grey levels and colours them as thermal cameras do (White
+hot, Black hot, Ironbow, Rainbow, Rainbow HC, Lava, Arctic, Sepia; `T` steps through them), a
+custom *Shader* and *Anti-haze*. All of them change the window and the stream; **recordings
+keep the camera's own picture**.
+
+**Anti-haze** (`H`, or *Picture → Anti-haze* with 25 to 100 %): for fog, haze and smoke. It
+first takes the veil off (the dark-channel prior: it estimates the haze's colour and how thick
+it is across the picture), then brings up local contrast on brightness with a curve per part of
+the picture, raising fine detail as much as the curve raises contrast but leaving alone what is
+no bigger than the noise and big edges (no halos). One strength drives both. It runs on the
+graphics card; its measurements come from a small copy of the picture on a thread of their own,
+so the live picture never waits for them. On a clear picture 25 % is plenty.
 
 **Shaders**: picture effects that run on the graphics card. They live in a `shaders` folder
 next to the settings file (*Open shaders folder* in the menu), which starts with the built-in
@@ -226,7 +236,8 @@ The overlay lives in an `[overlay]` table of the same file (`text`, `show`, `pos
 `size`, `opacity`, `radius`, `border`, `text_color`, `bg_color`, `border_color`, `clock`,
 `clock_position`, `in_stream`, `in_recordings`, `subtitles`). `radius` and `border` are in
 pixels of the 228 px tall badge template, so values from a badge made elsewhere give the same
-look. Brightness, contrast and palette are in a `[look]` table, the chosen shader in `shader`,
+look. Brightness, contrast and palette are in a `[look]` table, anti-haze in `[haze]`
+(`strength`, 0 to 100), the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
 `in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
 `[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as

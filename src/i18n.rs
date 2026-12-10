@@ -160,7 +160,12 @@ static UK: &[(&str, &str)] = &[
     ("Auto", "Авто"),
     ("Aspect", "Пропорції"),
     ("Picture", "Картинка"),
-    ("Brightness and contrast…", "Яскравість і контраст…"),
+    ("Picture settings…", "Налаштування картинки…"),
+    ("Anti-haze", "Проти туману"),
+    (
+        "Takes the veil off, then brings\nup local contrast. Window and stream.",
+        "Знімає серпанок, потім підсилює\nмісцевий контраст. Для вікна й трансляції.",
+    ),
     ("Thermal palette", "Палітра тепловізора"),
     ("Zoom", "Масштаб"),
     ("Images…", "Зображення…"),

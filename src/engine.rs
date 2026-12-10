@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+use crate::analysis;
+use crate::chain::Tools;
 use crate::capture::{self, DeviceInfo, Mode, PixFmt, RawFrame, ReadError, Stream};
 use crate::config::{AutoRecord, Config, Container, Overlay, Quality};
 use crate::decode::{self, Picture};
@@ -123,7 +125,10 @@ pub struct Shared {
     /// What part of the picture the window shows (wheel zoom), for the
     /// stream and recordings that carry it.
     pub zoom: Mutex<zoom::Shown>,
-    shutdown: AtomicBool,
+    /// Pictures for the picture tools' statistics, and the newest statistics.
+    pub analysis: analysis::Slot,
+    pub stats: Mutex<Option<Arc<analysis::Stats>>>,
+    pub shutdown: AtomicBool,
 }
 
 #[derive(Default)]
@@ -157,6 +162,8 @@ impl Engine {
             shader: Mutex::new(None),
             mouse: Mutex::new(shader::Mouse::default()),
             zoom: Mutex::new(zoom::Shown::Whole),
+            analysis: analysis::Slot::default(),
+            stats: Mutex::new(None),
             shutdown: AtomicBool::new(false),
         });
         let repaint: Repaint = Arc::new(repaint);
@@ -180,7 +187,14 @@ impl Engine {
                 })
                 .expect("spawn capture thread")
         };
-        Engine { shared, tx, done, threads: vec![worker, decoder] }
+        let analyser = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("analysis".into())
+                .spawn(move || analysis::run(shared))
+                .expect("spawn analysis thread")
+        };
+        Engine { shared, tx, done, threads: vec![worker, decoder, analyser] }
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -214,6 +228,7 @@ impl Engine {
         }
         self.shared.shutdown.store(true, Ordering::Relaxed);
         self.shared.raw_ready.notify_all();
+        self.shared.analysis.wake();
         // Completing a file takes a moment. A capture driver stuck inside a
         // read, though, must not keep the app open for ever.
         let _ = self.done.recv_timeout(Duration::from_secs(40));
@@ -256,9 +271,9 @@ fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
         let started = Instant::now();
         match decode::decode(&frame) {
             Ok(mut picture) => {
-                let (grace, look) = {
+                let (grace, look, analyse) = {
                     let config = shared.config.lock().unwrap();
-                    (config.grace(), config.look)
+                    (config.grace(), config.look, analysis::wanted(&config))
                 };
                 // The detector judges the camera's picture, not the adjusted one.
                 let (live, metrics) =
@@ -287,6 +302,9 @@ fn decode_loop(shared: Arc<Shared>, repaint: Repaint) {
                     }
                     picture
                 };
+                if analyse {
+                    shared.analysis.give(picture.clone());
+                }
                 *shared.signal.lock().unwrap() = SignalState {
                     generation,
                     live,
@@ -822,7 +840,15 @@ impl Worker {
                         let zoom = if config.zoom.in_recordings { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
                         let images = config.images.for_output(config.images.in_recordings);
                         // Recordings keep the camera's picture: no effect.
-                        feed::Inputs { overlay, shader: None, mouse: shader::Mouse::default(), zoom, images }
+                        feed::Inputs {
+                            overlay,
+                            tools: Default::default(),
+                            stats: None,
+                            shader: None,
+                            mouse: shader::Mouse::default(),
+                            zoom,
+                            images,
+                        }
                     });
                     self.shared.feeds.lock().unwrap().record = Some(feed);
                 }
@@ -903,14 +929,15 @@ impl Worker {
                 let feed = Feed::start(sink.feeder(), width, height, rate, false, move || {
                     let mut overlay = shared.config.lock().unwrap().overlay.clone();
                     overlay.show = overlay.in_stream;
-                    let (in_stream, images) = {
+                    let (in_stream, images, tools) = {
                         let config = shared.config.lock().unwrap();
-                        (config.zoom.in_stream, config.images.for_output(config.images.in_stream))
+                        (config.zoom.in_stream, config.images.for_output(config.images.in_stream), Tools::of(&config))
                     };
                     let zoom = if in_stream { *shared.zoom.lock().unwrap() } else { zoom::Shown::Whole };
                     let shader = shared.shader.lock().unwrap().clone();
                     let mouse = *shared.mouse.lock().unwrap();
-                    feed::Inputs { overlay, shader, mouse, zoom, images }
+                    let stats = shared.stats.lock().unwrap().clone();
+                    feed::Inputs { overlay, tools, stats, shader, mouse, zoom, images }
                 });
                 self.shared.feeds.lock().unwrap().stream = Some(feed);
                 self.stream = Some(sink);

@@ -217,6 +217,8 @@ pub struct Config {
     pub zoom: crate::zoom::Settings,
     /// The user's own images over the picture and where they show.
     pub images: crate::images::Images,
+    /// Anti-haze for the screen and the stream.
+    pub haze: crate::haze::Settings,
 }
 
 impl Default for Config {
@@ -247,6 +249,7 @@ impl Default for Config {
             shader: String::new(),
             zoom: crate::zoom::Settings::default(),
             images: crate::images::Images::default(),
+            haze: crate::haze::Settings::default(),
         }
     }
 }

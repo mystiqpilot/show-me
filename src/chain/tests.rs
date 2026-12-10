@@ -1,0 +1,108 @@
+use super::*;
+use crate::shader::{self, Kind};
+use egui::Color32;
+
+fn gpu() -> Option<Headless> {
+    match Headless::new() {
+        Ok(gpu) => Some(gpu),
+        Err(e) => {
+            eprintln!("no GPU here: skipped ({e})");
+            None
+        }
+    }
+}
+
+fn frame<'a>(picture: &'a Picture, tools: Tools, stats: Option<&'a Stats>, shader: Option<&'a Arc<Compiled>>) -> Frame<'a> {
+    Frame { picture, ts: Instant::now(), tools, stats, shader, mouse: Mouse::default() }
+}
+
+fn compiled(name: &str, source: &str) -> Arc<Compiled> {
+    let module = shader::compile(name, source).expect("compiles");
+    Arc::new(Compiled { name: name.into(), kind: Kind::of(name).unwrap(), module, generation: 1 })
+}
+
+/// The bytes that come out are the values the shader wrote, and the
+/// picture's top row is the top row for WGSL and the bottom-up row 0 of
+/// GLSL's flipped input; nothing is gamma-converted on the way.
+#[test]
+fn a_user_shader_writes_the_values_as_given() {
+    let Some(mut gpu) = gpu() else { return };
+    let (w, h) = (64usize, 4usize);
+    let mut pixels = vec![Color32::from_rgb(10, 20, 30); w * h];
+    pixels[..w].fill(Color32::from_rgb(200, 100, 50)); // top row
+    let picture = Picture { width: w, height: h, pixels };
+
+    let glsl = compiled(
+        "probe.glsl",
+        "void mainImage(out vec4 c, in vec2 p) {\n\
+         vec3 t = texture(iChannel0, p / iResolution.xy).rgb;\n\
+         c = p.y < 1.0 ? vec4(0.2, 0.4, 1.0, 1.0) : vec4(t, 1.0);\n}",
+    );
+    let out = gpu.process(&frame(&picture, Tools::default(), None, Some(&glsl))).expect("runs");
+    // fragCoord.y < 1 is the bottom row on Shadertoy.
+    assert_eq!(out.pixels[(h - 1) * w + 5], Color32::from_rgb(51, 102, 255));
+    // The top row is still the picture's top row.
+    assert_eq!(out.pixels[5], Color32::from_rgb(200, 100, 50));
+    assert_eq!(out.pixels[w + 5], Color32::from_rgb(10, 20, 30));
+
+    let wgsl = compiled(
+        "probe.wgsl",
+        "fn main_image(p: vec2f) -> vec4f {\n\
+         let t = textureSampleLevel(channel0, channel0_sampler, p / inputs.resolution.xy, 0.0).rgb;\n\
+         if (p.y < 1.0) { return vec4f(t, 1.0); }\n\
+         return vec4f(0.2, 0.4, 1.0, 1.0);\n}",
+    );
+    let out = gpu.process(&frame(&picture, Tools::default(), None, Some(&wgsl))).expect("runs");
+    assert_eq!(out.pixels[5], Color32::from_rgb(200, 100, 50));
+    assert_eq!(out.pixels[(h - 1) * w + 5], Color32::from_rgb(51, 102, 255));
+}
+
+/// A test card under a grey-blue veil: bars of grey steps with fine lines,
+/// mixed 60 % with the haze colour, and a little noise.
+pub(crate) fn hazy_card(w: usize, h: usize) -> Picture {
+    let haze = [170.0, 180.0, 190.0];
+    let mut seed = 7u32;
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let bar = (x * 8 / w) as f32 / 7.0;
+            let line = if (x / 3 + y / 40) % 2 == 0 { 0.15 } else { 0.0 };
+            let v = (bar * 0.8 + line).min(1.0) * 255.0;
+            let colour = [v * 0.9, v, v * 0.8];
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = ((seed >> 16) % 5) as f32 - 2.0;
+            let c = |i: usize| (colour[i] * 0.4 + haze[i] * 0.6 + n).clamp(0.0, 255.0) as u8;
+            pixels.push(Color32::from_rgb(c(0), c(1), c(2)));
+        }
+    }
+    Picture { width: w, height: h, pixels }
+}
+
+/// Spread of brightness: the standard deviation over the picture.
+pub(crate) fn spread(picture: &Picture) -> f32 {
+    let lumas: Vec<f32> = picture
+        .pixels
+        .iter()
+        .map(|p| crate::haze::luma([p.r() as f32, p.g() as f32, p.b() as f32]))
+        .collect();
+    let mean = lumas.iter().sum::<f32>() / lumas.len() as f32;
+    (lumas.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / lumas.len() as f32).sqrt()
+}
+
+#[test]
+fn anti_haze_brings_the_contrast_back_on_the_gpu() {
+    let Some(mut gpu) = gpu() else { return };
+    let picture = hazy_card(320, 240);
+    let mut estimator = crate::haze::Estimator::default();
+    let stats = Stats { generation: 1, haze: estimator.update(&picture, 0.8) };
+    let tools = Tools { haze: 0.8 };
+    let out = gpu.process(&frame(&picture, tools, Some(&stats), None)).expect("runs");
+    let (before, after) = (spread(&picture), spread(&out));
+    assert!(after > before * 1.6, "spread {before} -> {after}");
+
+    // Statistics made for another size are not used: nothing to do.
+    let other = hazy_card(160, 120);
+    assert!(gpu.process(&frame(&other, tools, Some(&stats), None)).is_none());
+    // Without the tool, none either.
+    assert!(gpu.process(&frame(&picture, Tools::default(), Some(&stats), None)).is_none());
+}

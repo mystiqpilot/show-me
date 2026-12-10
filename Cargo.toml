@@ -46,6 +46,8 @@ vello_cpu = { version = "0.2", default-features = false, features = ["std", "u8_
 wgpu = { version = "30", default-features = false, features = ["glsl", "naga-ir"] }
 naga = { version = "30", features = ["glsl-in", "wgsl-in"] }
 pollster = "1"
+# Half floats for the picture tools' statistics on the GPU; already in the tree.
+half = "2"
 
 # Desktop only: window system backends, clipboard, the window's place and size
 # kept between runs (persistence), folder dialog, signals.
