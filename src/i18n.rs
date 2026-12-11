@@ -177,6 +177,7 @@ static UK: &[(&str, &str)] = &[
     ("Detect objects", "Виявляти обʼєкти"),
     ("Boxes in the window", "Рамки у вікні"),
     ("Boxes in the stream", "Рамки в трансляції"),
+    ("Sound on detection", "Звук під час виявлення"),
     ("Detection settings…", "Налаштування виявлення…"),
     ("Model", "Модель"),
     ("Default", "Типова"),

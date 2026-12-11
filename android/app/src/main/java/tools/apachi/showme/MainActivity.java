@@ -13,6 +13,9 @@ import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.media.MediaScannerConnection;
 import android.os.Build;
 import android.os.Bundle;
@@ -348,5 +351,58 @@ public class MainActivity extends NativeActivity {
     /** Makes a finished recording visible to the gallery and to a PC over USB. */
     public void scanFile(String path) {
         MediaScannerConnection.scanFile(getApplicationContext(), new String[] {path}, null, null);
+    }
+
+    // ---- Detection sound -------------------------------------------------------------------
+
+    /** The two-note chime of the detection sound (same notes as src/chime.rs), off the UI thread. */
+    public void playChime(final int volumePercent) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                AudioTrack track = null;
+                try {
+                    final int rate = 48000;
+                    double volume = Math.max(0, Math.min(100, volumePercent)) / 100.0;
+                    double amp = volume * 0.8 * 32767.0;
+                    int[] freq = {880, 1320};
+                    int[] ms = {90, 140};
+                    int total = (rate * ms[0] + rate * ms[1]) / 1000;
+                    short[] pcm = new short[total];
+                    int at = 0;
+                    for (int k = 0; k < 2; k++) {
+                        int n = rate * ms[k] / 1000;
+                        int attack = rate / 200;
+                        double tau = n / 3.0;
+                        for (int i = 0; i < n; i++) {
+                            double env = Math.exp(-i / tau);
+                            if (i < attack) env *= (double) i / attack;
+                            if (n - i < 48) env *= (n - i) / 48.0;
+                            pcm[at++] = (short) Math.round(Math.sin(2 * Math.PI * freq[k] * i / rate) * env * amp);
+                        }
+                    }
+                    track = new AudioTrack.Builder()
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build())
+                            .setAudioFormat(new AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(rate)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                    .build())
+                            .setBufferSizeInBytes(total * 2)
+                            .setTransferMode(AudioTrack.MODE_STATIC)
+                            .build();
+                    track.write(pcm, 0, total);
+                    track.play();
+                    Thread.sleep(ms[0] + ms[1] + 100);
+                } catch (Exception e) {
+                    Log.w("ShowMe", "playChime: " + e);
+                } finally {
+                    if (track != null) track.release();
+                }
+            }
+        }, "chime").start();
     }
 }

@@ -142,6 +142,13 @@ so the live picture never waits for them. On a clear picture 25 % is plenty.
 **Detection** (`D`, or *Detection → Detect objects*): a detection model finds objects in the
 picture and boxes them, with the class and how sure the model is (`cat 97 %`). *Boxes in the
 window* and *Boxes in the stream* choose where they show; recordings keep the camera's picture.
+*Sound on detection* (off by default, remembered) plays a short two-note chime when boxes appear
+after none were there, or a class that was gone for two seconds comes back, at most once every four
+seconds; nothing sounds while the same things stay in view. In the settings file, `[detect]` has
+`sound` (`false`), `sound_classes` (comma-separated class names that may sound, e.g. `"person, car"`;
+empty: every shown box, default empty) and `sound_volume` (0 to 1, `0.6`). On Linux the sound goes
+through ALSA (`SHOWME_SOUND_DEVICE` picks another device than `default`); without a sound device
+it stays silent.
 *Detection settings…* takes the model, which classes to show (`person, car`; empty: all) and
 the least score. The model is a Hugging Face model id (`owner/name`) with ONNX files, a `.onnx`
 file or a folder; a Hub model is downloaded once into the cache folder (`show-me/models`) and
@@ -293,7 +300,7 @@ pixels of the 228 px tall badge template, so values from a badge made elsewhere 
 look. Brightness, contrast and palette are in a `[look]` table, anti-haze in `[haze]`
 (`strength`, 0 to 100), focus assist in `[focus]` (`on`, `colour`), motion in `[motion]` (`mode` off, highlight or
 magnify, `strength` 0 to 100, `colour` of the marks), detection in `[detect]` (`on`, `model`,
-`file`, `classes`, `score` 0 to 100, `in_window`, `in_stream`), the chosen shader in `shader`,
+`file`, `classes`, `score` 0 to 100, `in_window`, `in_stream`, `sound`, `sound_classes`, `sound_volume`), the chosen shader in `shader`,
 the zoom in a `[zoom]` table (`mode` = `"drag"`, `"follow"` or `"lens"`, `in_stream`,
 `in_recordings`), the images in `[images]` (`show`, `in_stream`, `in_recordings`) with one
 `[[images.items]]` table each (`path`, `show`, `x` and `y` of its centre and `width`, as

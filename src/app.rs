@@ -817,6 +817,10 @@ impl App {
             if ui.checkbox(&mut in_stream, tr("Boxes in the stream")).changed() {
                 self.engine.configure(|c| c.detect.in_stream = in_stream);
             }
+            let mut sound = detect.sound;
+            if ui.checkbox(&mut sound, tr("Sound on detection")).changed() {
+                self.engine.configure(|c| c.detect.sound = sound);
+            }
             if ui.button(tr("Detection settings…")).clicked() {
                 self.detect_dialog =
                     Some(DetectDraft { model: detect.model.clone(), classes: detect.classes.clone(), score: detect.score });
