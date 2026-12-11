@@ -13,7 +13,7 @@ use crate::i18n::tr;
 /// How long a new stream is called "connecting" before it counts as live.
 pub const CONNECTING_FOR: Duration = Duration::from_secs(3);
 
-/// "Show Me 0.6.1".
+/// "Show Me 0.6.2".
 pub fn app_name() -> String {
     format!("Show Me {}", env!("CARGO_PKG_VERSION"))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "show-me"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "Minimal low-latency UVC viewer and flight recorder for FPV pilots"
 license = "GPL-3.0-or-later"
