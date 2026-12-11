@@ -41,6 +41,12 @@ pub struct Settings {
     pub score: f32,
     pub in_window: bool,
     pub in_stream: bool,
+    /// A short chime when something appears (the menu switch).
+    pub sound: bool,
+    /// The classes that sound, by name, separated by commas; empty: every shown box.
+    pub sound_classes: String,
+    /// The chime's volume, 0 to 1.
+    pub sound_volume: f32,
 }
 
 impl Default for Settings {
@@ -53,6 +59,9 @@ impl Default for Settings {
             score: 50.0,
             in_window: true,
             in_stream: true,
+            sound: false,
+            sound_classes: String::new(),
+            sound_volume: 0.6,
         }
     }
 }
@@ -215,6 +224,7 @@ pub fn run(engine: Arc<crate::engine::Shared>) {
     let mut loaded: Option<((String, String), Result<model::Model, (String, Instant)>)> = None;
     let mut ms = 0.0f32;
     let mut logged = Instant::now();
+    let mut trigger = crate::chime::Trigger::default();
     let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
     loop {
         let Some(picture) = shared.slot.take(&engine.shutdown) else { return };
@@ -273,6 +283,14 @@ pub fn run(engine: Arc<crate::engine::Shared>) {
                     let names: Vec<String> = found.boxes.iter().map(paint::label_text).collect();
                     log::debug!("detection: {ms:.0} ms, {}", names.join(", "));
                     logged = Instant::now();
+                }
+                if settings.sound {
+                    let labels = found.boxes.iter().map(|b| b.label.as_str()).filter(|l| crate::chime::listed(&settings.sound_classes, l));
+                    if trigger.update(Instant::now(), labels) {
+                        let names: Vec<&str> = found.boxes.iter().map(|b| b.label.as_str()).filter(|l| crate::chime::listed(&settings.sound_classes, l)).collect();
+                        log::debug!("detection sound: {}", names.join(", "));
+                        crate::chime::play(settings.sound_volume);
+                    }
                 }
                 *shared.found.lock().unwrap() = Some(Arc::new(found));
                 set(shared, State::Ready { classes: model.labels.len(), ms });

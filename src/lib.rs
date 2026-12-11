@@ -7,6 +7,7 @@
 mod analysis;
 mod app;
 mod capture;
+mod chime;
 mod chain;
 mod config;
 mod decode;

@@ -119,6 +119,12 @@ impl ImagePick {
     }
 }
 
+/// The detection chime on a phone: `MainActivity.playChime(int volumePercent)`.
+#[cfg(target_os = "android")]
+pub fn play_chime(percent: i32) {
+    android::call_void_int("playChime", percent);
+}
+
 /// Calls into `MainActivity`. Every method named here exists there with the
 /// same name; a failed call is logged and reads as "nothing".
 #[cfg(target_os = "android")]
