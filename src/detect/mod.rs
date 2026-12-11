@@ -285,9 +285,16 @@ pub fn run(engine: Arc<crate::engine::Shared>) {
                     logged = Instant::now();
                 }
                 if settings.sound {
-                    let labels = found.boxes.iter().map(|b| b.label.as_str()).filter(|l| crate::chime::listed(&settings.sound_classes, l));
-                    if trigger.update(Instant::now(), labels) {
-                        let names: Vec<&str> = found.boxes.iter().map(|b| b.label.as_str()).filter(|l| crate::chime::listed(&settings.sound_classes, l)).collect();
+                    let mut names: Vec<&str> = found
+                        .boxes
+                        .iter()
+                        .map(|b| b.label.as_str())
+                        .filter(|l| crate::chime::listed(&settings.sound_classes, l))
+                        .collect();
+                    names.sort_unstable();
+                    names.dedup();
+                    trigger.pace(found.took);
+                    if trigger.update(Instant::now(), names.iter().copied()) {
                         log::debug!("detection sound: {}", names.join(", "));
                         crate::chime::play(settings.sound_volume);
                     }

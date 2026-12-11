@@ -2,10 +2,11 @@
 //! without a device), the tone (synthesised here) and its playback on a
 //! thread of its own, so no other thread ever waits for the sound card.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// A class counts as new when it was not seen within this long.
+/// A class counts as new when it was not seen within this long (longer for
+/// a slow model: see `Trigger::pace`).
 pub const HOLD: Duration = Duration::from_secs(2);
 /// The least time between two sounds.
 pub const GAP: Duration = Duration::from_secs(4);
@@ -15,24 +16,44 @@ pub const GAP: Duration = Duration::from_secs(4);
 pub struct Trigger {
     seen: HashMap<String, Instant>,
     last: Option<Instant>,
+    /// Classes that appeared while the gap held the sound back: told once
+    /// the gap has passed, if they are still in view.
+    waiting: HashSet<String>,
+    /// How long one detection takes.
+    took: Duration,
 }
 
 impl Trigger {
+    /// Tells how long one detection takes: a model slower than `HOLD` would
+    /// otherwise make every result look new and sound every `GAP`.
+    pub fn pace(&mut self, took: Duration) {
+        self.took = took;
+    }
+
+    fn hold(&self) -> Duration {
+        HOLD.max(3 * self.took)
+    }
+
     /// `labels` are the classes of the shown boxes of a new result, already
     /// limited to the sounding ones by the caller or not (see `Settings`).
-    /// True when something appeared and the gap since the last sound passed.
+    /// True when something appeared (now, or during the gap and still in
+    /// view) and the gap since the last sound passed.
     pub fn update<'a>(&mut self, now: Instant, labels: impl Iterator<Item = &'a str>) -> bool {
-        let mut appeared = false;
+        let hold = self.hold();
         for label in labels {
             let key = label.to_lowercase();
-            let new = self.seen.get(&key).is_none_or(|t| now.saturating_duration_since(*t) > HOLD);
-            appeared |= new;
+            if self.seen.get(&key).is_none_or(|t| now.saturating_duration_since(*t) > hold) {
+                self.waiting.insert(key.clone());
+            }
             self.seen.insert(key, now);
         }
-        self.seen.retain(|_, t| now.saturating_duration_since(*t) <= 10 * HOLD);
+        self.seen.retain(|_, t| now.saturating_duration_since(*t) <= 10 * hold);
+        let seen = &self.seen;
+        self.waiting.retain(|k| seen.get(k).is_some_and(|t| now.saturating_duration_since(*t) <= hold));
         let allowed = self.last.is_none_or(|t| now.saturating_duration_since(t) >= GAP);
-        if appeared && allowed {
+        if allowed && !self.waiting.is_empty() {
             self.last = Some(now);
+            self.waiting.clear();
             true
         } else {
             false
@@ -256,13 +277,40 @@ mod tests {
         let t = Instant::now();
         let mut tr = Trigger::default();
         assert!(tr.update(t, ["person"].into_iter()));
-        // a new class inside the gap is silent, but remembered
+        // a new class inside the gap waits for the gap to pass
         assert!(!tr.update(at(&t, 1.0), ["person", "car"].into_iter()));
-        for i in 2..=6 {
-            assert!(!tr.update(at(&t, i as f32), ["person", "car"].into_iter()));
+        assert!(!tr.update(at(&t, 2.0), ["person", "car"].into_iter()));
+        assert!(!tr.update(at(&t, 3.0), ["person", "car"].into_iter()));
+        assert!(tr.update(at(&t, 4.0), ["person", "car"].into_iter()));
+        // told once: silent while both stay
+        for i in 9..=18 {
+            assert!(!tr.update(at(&t, i as f32 * 0.5), ["person", "car"].into_iter()));
         }
-        // a new class after the gap sounds
-        assert!(tr.update(at(&t, 6.5), ["person", "car", "dog"].into_iter()));
+        // a new class after the gap sounds at once
+        assert!(tr.update(at(&t, 9.5), ["person", "car", "dog"].into_iter()));
+    }
+
+    #[test]
+    fn a_slow_model_does_not_sound_again_for_the_same_things() {
+        let t = Instant::now();
+        let mut tr = Trigger::default();
+        tr.pace(Duration::from_millis(2500));
+        assert!(tr.update(t, ["person"].into_iter()));
+        for i in 1..=8 {
+            assert!(!tr.update(at(&t, i as f32 * 2.5), ["person"].into_iter()));
+        }
+    }
+
+    #[test]
+    fn a_class_gone_before_the_gap_passed_is_not_told() {
+        let t = Instant::now();
+        let mut tr = Trigger::default();
+        assert!(tr.update(t, ["person"].into_iter()));
+        assert!(!tr.update(at(&t, 0.5), ["person", "car"].into_iter()));
+        // the car left at once and stays away past HOLD
+        for i in 2..=10 {
+            assert!(!tr.update(at(&t, i as f32 * 0.5), ["person"].into_iter()));
+        }
     }
 
     #[test]
