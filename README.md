@@ -143,8 +143,8 @@ so the live picture never waits for them. On a clear picture 25 % is plenty.
 picture and boxes them, with the class and how sure the model is (`cat 97 %`). *Boxes in the
 window* and *Boxes in the stream* choose where they show; recordings keep the camera's picture.
 *Sound on detection* (off by default, remembered) plays a short two-note chime when boxes appear
-after none were there, or a class that was gone for two seconds comes back, at most once every four
-seconds; nothing sounds while the same things stay in view. In the settings file, `[detect]` has
+after none were there, or a class that was gone for two seconds (longer with a slow model) comes
+back, at most once every four seconds; nothing sounds while the same things stay in view. In the settings file, `[detect]` has
 `sound` (`false`), `sound_classes` (comma-separated class names that may sound, e.g. `"person, car"`;
 empty: every shown box, default empty) and `sound_volume` (0 to 1, `0.6`). On Linux the sound goes
 through ALSA (`SHOWME_SOUND_DEVICE` picks another device than `default`); without a sound device
@@ -267,7 +267,7 @@ The same app with the receiver on the phone's USB port (OTG).
 - When the receiver is plugged in, Android asks once whether the app may use it. The camera
   permission the app requests is what Android requires for USB video devices; no built-in
   camera is used.
-- ffmpeg is inside the APK. Not there yet: sound, recording while the app is in the
+- ffmpeg is inside the APK. Not there yet: recording sound, recording while the app is in the
   background.
 
 Build (needs the Android SDK with NDK 27.2, `cargo-ndk` and the Rust Android targets):
