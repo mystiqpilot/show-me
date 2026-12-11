@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion|detect|toolswitch
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion|detect|detect-sound|toolswitch
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -218,6 +218,15 @@ stream_key = \"testkey\""
             extra='
 [detect]
 on = false' ;;
+  detect-sound) make_cats; source="$src/720p30-cats.mjpeg"; limit=400
+            # The same model as `detect`; ALSA's null device takes the chime (nothing is heard).
+            mkdir -p "$src/models" "$out/xdg/cache/show-me"; ln -s "$src/models" "$out/xdg/cache/show-me/models"
+            cfg='auto_record = "off"'
+            extra='
+[detect]
+on = true
+sound = true
+sound_classes = "cat"' ;;
   focus)    make_focus; source="$src/720p30-focus.mjpeg"; rtmp_port=$(free_port)
             cfg="auto_record = \"off\"
 aspect = \"16:9\"
@@ -458,6 +467,12 @@ case "$run" in
     x key m; sleep 1.5; shot off
     x close; wait \$app
     wait \$server ;;
+  detect-sound)
+    # Detection starts on; the looped cats stay in view: one chime, then silence.
+    start_x11; sleep 2
+    for i in \$(seq 1 240); do grep -q 'detection: [0-9]* ms' app.log && break; sleep 1; done
+    sleep 15; shot sound
+    x close; wait \$app ;;
   detect)
     # D turns detection on: the model loads (downloads on the first run),
     # boxes appear in the window and the stream.
@@ -512,7 +527,7 @@ chmod +x "$out/session.sh"
 unit="showme-e2e-$run-$$"
 systemd-run --user --scope -q --unit="$unit" -p MemoryMax=4G -p MemorySwapMax=0 \
   timeout "$limit" env XDG_CONFIG_HOME="$out/xdg/config" XDG_DATA_HOME="$out/xdg/data" \
-  XDG_CACHE_HOME="$out/xdg/cache" PULSE_SERVER=none PIPEWIRE_REMOTE=none \
+  XDG_CACHE_HOME="$out/xdg/cache" PULSE_SERVER=none PIPEWIRE_REMOTE=none SHOWME_SOUND_DEVICE=null \
   KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 \
   dbus-run-session -- kwin_wayland --virtual --no-lockscreen --width 1100 --height 700 $xw \
   --socket "wayland-$unit" --exit-with-session "$out/session.sh" > "$out/kwin.log" 2>&1
@@ -580,6 +595,9 @@ fi
 if [ "$run" = detect ]; then
   echo "--- detection"; grep -o 'detection model.*\|detection: .*\|ONNX Runtime.*' "$out/app.log" | head -8
   [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 3 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
+fi
+if [ "$run" = detect-sound ]; then
+  echo "--- detection sound"; echo "chimes: $(grep -c 'detection sound:' "$out/app.log")"; grep 'detection sound' "$out/app.log" | head -5
 fi
 if [ "$run" = motion ]; then
   [ -s "$out/received.flv" ] && ffmpeg -hide_banner -loglevel error -y -ss 4 -i "$out/received.flv" -frames:v 1 "$out/frame-from-stream.png"
