@@ -56,6 +56,7 @@ pub const RATE: u32 = 48_000;
 
 /// Two sine notes (880 Hz 90 ms, 1320 Hz 140 ms), mono i16 at 48 kHz, soft
 /// attack, exponential decay; `volume` 0..1 (peak about 0.8 of full scale at 1).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn synth(volume: f32) -> Vec<i16> {
     let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.0 };
     let amp = volume * 0.8 * 32767.0;
