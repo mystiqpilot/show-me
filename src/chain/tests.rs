@@ -214,3 +214,17 @@ fn motion_magnify_leaves_a_still_picture_alone_and_raises_a_slow_change() {
     let v = out.expect("runs").pixels[32 * 64 + 32].r();
     assert!(v > 140, "magnified to {v}");
 }
+
+/// The window knows the chain's output texture by its version, and a new
+/// chain is made whenever a tool is turned on after all were off. If the new
+/// chain's first texture had the old one's number, the window would go on
+/// showing the old texture's last picture: a frozen frame.
+#[test]
+fn a_new_chain_never_reuses_an_old_chains_texture_version() {
+    let (Some(mut one), Some(mut two)) = (gpu(), gpu()) else { return };
+    let picture = half_sharp(64, 16);
+    let tools = Tools { peaking: Some([1.0, 0.0, 0.0]), ..Tools::default() };
+    one.process(&frame(&picture, tools, None, None)).expect("runs");
+    two.process(&frame(&picture, tools, None, None)).expect("runs");
+    assert_ne!(one.chain.version, two.chain.version);
+}

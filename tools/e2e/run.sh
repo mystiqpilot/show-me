@@ -2,7 +2,7 @@
 # End-to-end runs of the release binary against the built-in test source, in
 # a hidden nested KWin session: nothing appears on the desktop, no sound.
 #
-#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion|detect
+#   tools/e2e/run.sh signal|manual|chunks|mjpeg|original|stream|overlay|shader|look|burnin|unplug|window|window-x11|ukrainian|zoom|zoom-follow|zoom-lens|images|haze|focus|motion|detect|toolswitch
 #
 # Results land in target/e2e/<run>/: app.log, screenshots, rec/.
 # SHOWME_E2E_ENCODER=auto lets the app pick a hardware encoder (default x264).
@@ -226,6 +226,7 @@ stream_key = \"testkey\""
             extra='
 [focus]
 colour = "red"' ;;
+  toolswitch) cfg='auto_record = "off"' ;;   # the moving test pattern
   ukrainian) cfg='auto_record = "off"'; script='live:10,gone:600'
             locale='LANG=ru_RU.UTF-8' ;;   # Russian systems get Ukrainian too
   *) echo "unknown run"; exit 2 ;;
@@ -487,6 +488,15 @@ case "$run" in
     x key p; sleep 1; shot off
     x close; wait \$app
     wait \$server ;;
+  toolswitch)
+    # A tool on, every tool off, another tool on: the picture keeps moving
+    # each time (two shots half a second apart must differ).
+    start_x11; x key h; sleep 3; shot haze-a; sleep 0.5; shot haze-b
+    x key h; x key h; x key h; x key h; sleep 1.5      # 50, 75, 100 %, off
+    shot off-a; sleep 0.5; shot off-b
+    x key p; sleep 2; shot focus-a; sleep 0.5; shot focus-b
+    x key p; sleep 1; x key h; sleep 3; shot haze-again-a; sleep 0.5; shot haze-again-b
+    x close; wait \$app ;;
   ukrainian)
     start_x11; sleep 2; x title > title.txt
     x rclick 0.3 0.05; sleep 1; shot menu
@@ -598,6 +608,21 @@ for name in ["blurred", "sharp", "soft", "off", "frame-from-stream"]:
         im = Image.open(path).convert("RGB")
         red = sum(1 for r, g, b in im.getdata() if r > 220 and g < 60 and b < 60)
         print(f"peaking pixels {name}: {red}")
+PY2
+fi
+if [ "$run" = toolswitch ]; then
+  python3 - "$out" <<'PY2'
+import sys, os
+from PIL import Image, ImageChops
+out = sys.argv[1]
+for name in ["haze", "off", "focus", "haze-again"]:
+    a, b = (os.path.join(out, f"{name}-{s}.png") for s in "ab")
+    if not (os.path.exists(a) and os.path.exists(b)):
+        print(f"{name}: no shots"); continue
+    diff = ImageChops.difference(Image.open(a).convert("RGB"), Image.open(b).convert("RGB"))
+    # A frozen picture still changes the statistics text: about 2,000 pixels.
+    changed = sum(1 for p in diff.get_flattened_data() if max(p) > 24)
+    print(f"{name}: {'moving' if changed > 20000 else 'FROZEN'} ({changed} pixels changed)")
 PY2
 fi
 if [ "$run" = unplug ] && [ -s "$out/received.flv" ]; then

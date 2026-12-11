@@ -8,6 +8,7 @@
 mod passes;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::analysis::Stats;
@@ -18,6 +19,10 @@ use crate::shader::{Compiled, Mouse};
 use passes::{HazeGpu, MotionGpu, Pass, texture};
 
 const PEAKING: &str = include_str!("peaking.wgsl");
+
+/// Output textures are numbered across every chain, so a chain made after
+/// another was dropped never repeats one of its numbers.
+static TEXTURES: AtomicU64 = AtomicU64::new(0);
 
 /// What the built-in tools are set to for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,7 +89,8 @@ pub struct Chain {
     effect_failed: Option<u64>,
     /// Why the user's shader cannot run here, to be told once.
     pub error: Option<String>,
-    /// Counts up whenever the output texture is replaced (a new size).
+    /// A number no other output texture had, in any chain: it changes
+    /// whenever the output texture is replaced (a new size, a new chain).
     pub version: u64,
 }
 
@@ -139,7 +145,7 @@ impl Chain {
 
         if self.sized.as_ref().is_none_or(|s| s.size != size) {
             self.sized = Some(self.make_sized(device, size));
-            self.version += 1;
+            self.version = TEXTURES.fetch_add(1, Ordering::Relaxed) + 1;
         }
         let sized = self.sized.as_ref().expect("made above");
         let (width, height) = size;
