@@ -15,7 +15,7 @@
 #   show-me-<version>-android.apk             arm64-v8a and x86_64, ffmpeg and ONNX Runtime
 #                                             included
 #   SHA256SUMS.txt
-#   winget/manifests/m/MystiqPilot/ShowMe/<version>/   winget manifests for the winget zip,
+#   winget/manifests/m/mystiqpilot/show-me/<version>/   winget manifests for the winget zip,
 #                                             filled from packaging/winget/ (not uploaded)
 #   release-notes.md                          the release page's start: the download
 #                                             table in English and Ukrainian (not uploaded)
@@ -257,7 +257,7 @@ winget_zip="$name-windows-x86_64-winget.zip"
 rm -r "$stage/show-me.exe" "$stage/onnxruntime"
 
 echo "== winget manifests"
-winget_dir="$dist/winget/manifests/m/MystiqPilot/ShowMe/$version"
+winget_dir="$dist/winget/manifests/m/mystiqpilot/show-me/$version"
 mkdir -p "$winget_dir"
 winget_sha="$(sha256sum "$dist/$winget_zip" | cut -d' ' -f1 | tr a-f A-F)"
 winget_url="https://github.com/mystiqpilot/show-me/releases/download/v$version/$winget_zip"
@@ -323,4 +323,12 @@ rm -rf "$check" "$dist/.leaks"
 (cd "$dist" && sha256sum "$name"-* > SHA256SUMS.txt)
 # The release page's start, from packaging/release-notes.md.
 sed "s|{{VERSION}}|$version|g" packaging/release-notes.md > "$dist/release-notes.md"
+# winget updates are submitted by a community automation (Dumplings, task
+# mystiqpilot.show-me) that reads the published release: it takes the asset
+# ending in -windows-x86_64-winget.zip and splits the notes at a heading that
+# reads exactly "Українською". Both must stay as they are.
+grep -qx '## Українською' "$dist/release-notes.md" ||
+  fail "release-notes.md lost its '## Українською' heading, which winget's automation splits the notes at"
+[ -s "$dist/$name-windows-x86_64-winget.zip" ] ||
+  fail "the winget zip must be named $name-windows-x86_64-winget.zip for winget's automation"
 ls -l "$dist"

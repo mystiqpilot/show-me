@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks a filled set of winget manifests before it is submitted.
 
-    python3 packaging/winget/check.py dist/winget/manifests/m/MystiqPilot/ShowMe/<version> \
+    python3 packaging/winget/check.py dist/winget/manifests/m/mystiqpilot/show-me/<version> \
         [--installer dist/show-me-<version>-windows-x86_64-winget.zip]
 
 Validates every file against winget's own JSON schemas (fetched once from the
