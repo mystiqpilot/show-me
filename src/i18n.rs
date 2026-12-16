@@ -295,6 +295,14 @@ static UK: &[(&str, &str)] = &[
     ("Cannot use {path}: {why}", "Не вдається використати {path}: {why}"),
     ("Cannot start ffmpeg: {why}", "Не вдається запустити ffmpeg: {why}"),
     ("Set the stream server first: Stream settings → Server and key…", "Спершу вкажіть сервер: Налаштування трансляції → Сервер і ключ…"),
+    // When no graphics adapter can draw the window (Windows)
+    ("Show Me cannot show its window: no graphics adapter could draw it.", "Show Me не може показати своє вікно: жоден графічний адаптер не зміг його намалювати."),
+    (
+        "Show Me needs DirectX 12, Vulkan or OpenGL 3.3, and a desktop to show the window on (a remote shell has none).",
+        "Show Me потрібні DirectX 12, Vulkan або OpenGL 3.3 і робочий стіл, на якому можна показати вікно (у віддаленій командній оболонці його немає).",
+    ),
+    ("No graphics adapter was found.", "Не знайдено жодного графічного адаптера."),
+    ("What was tried:", "Спроби:"),
 ];
 
 #[cfg(test)]

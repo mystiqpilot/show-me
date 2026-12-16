@@ -16,6 +16,8 @@ mod engine;
 mod feed;
 mod ffmpeg;
 mod focus;
+#[cfg(not(target_os = "android"))]
+mod gpu;
 mod motion;
 mod detect;
 mod haze;
@@ -74,18 +76,41 @@ fn create_app(cc: &eframe::CreationContext<'_>, config: Config) -> Box<dyn efram
 #[cfg(not(target_os = "android"))]
 mod desktop {
     use super::*;
+    use std::sync::Arc;
+
+    use eframe::egui_wgpu;
 
     /// Messages go to the terminal. `SHOWME_LOG=debug` also shows ffmpeg's output.
     struct Logger(log::LevelFilter);
 
+    /// Crates whose warnings and errors are shown too: they say why the
+    /// window's graphics failed.
+    const GRAPHICS: [&str; 5] = ["wgpu", "wgpu_core", "wgpu_hal", "egui_wgpu", "eframe"];
+
+    /// The crate a log target belongs to (`wgpu_hal::dx12::adapter`).
+    fn crate_of(target: &str) -> &str {
+        target.split("::").next().unwrap_or(target)
+    }
+
     impl log::Log for Logger {
         fn enabled(&self, metadata: &log::Metadata) -> bool {
-            metadata.level() <= self.0 && metadata.target().starts_with("show_me")
+            let target = metadata.target();
+            if target.starts_with("show_me") {
+                metadata.level() <= self.0
+            } else {
+                GRAPHICS.contains(&crate_of(target)) && metadata.level() <= self.0.min(log::LevelFilter::Warn)
+            }
         }
 
         fn log(&self, record: &log::Record) {
-            if self.enabled(record.metadata()) {
-                eprintln!("[{}] {}", record.level().as_str().to_lowercase(), record.args());
+            if !self.enabled(record.metadata()) {
+                return;
+            }
+            let level = record.level().as_str().to_lowercase();
+            if record.target().starts_with("show_me") {
+                eprintln!("[{level}] {}", record.args());
+            } else {
+                eprintln!("[{level}] {}: {}", crate_of(record.target()), record.args());
             }
         }
 
@@ -99,7 +124,48 @@ mod desktop {
             log::set_max_level(level);
         }
         let config = Config::load();
+        i18n::set(i18n::Lang::from_setting(&config.language));
+        if !gpu::own_setup() {
+            return run(config, None, None);
+        }
 
+        // Each adapter in turn until one can draw the window (src/gpu.rs).
+        let gpus = gpu::Gpus::find();
+        let mut tried = Vec::new();
+        for index in 0..gpus.len() {
+            let label = gpus.label(index);
+            let (setup, watch) = match gpus.open(index) {
+                Ok(opened) => opened,
+                Err(e) => {
+                    log::warn!("graphics: {label}: no device: {e}");
+                    tried.push(format!("{label}: {e}"));
+                    continue;
+                }
+            };
+            log::info!("graphics: trying {label}");
+            match run(config.clone(), Some(setup), Some(Arc::clone(&watch))) {
+                Err(e) if !watch.started() && gpu::worth_another(&e) => {
+                    let why = match &e {
+                        eframe::Error::AppCreation(why) => why.to_string(),
+                        other => gpu::one_line(&other.to_string()),
+                    };
+                    log::warn!("graphics: {label} cannot draw the window: {why}");
+                    tried.push(format!("{label}: {why}"));
+                }
+                result => return result,
+            }
+        }
+        Err(gpu::give_up(&tried))
+    }
+
+    /// One window until it is closed. With `watch` the app refuses to start
+    /// while the device it was given saw errors, so that `run_native` returns
+    /// and the next adapter can be tried.
+    fn run(config: Config, setup: Option<egui_wgpu::WgpuSetup>, watch: Option<Arc<gpu::Watch>>) -> eframe::Result {
+        let mut wgpu_options = graphics(&config);
+        if let Some(setup) = setup {
+            wgpu_options.wgpu_setup = setup;
+        }
         let options = eframe::NativeOptions {
             // The icon set here is what X11 and Windows show for the window
             // and in the task bar. Wayland takes it from the desktop entry
@@ -119,13 +185,16 @@ mod desktop {
                 )
                 .with_inner_size([960.0, 540.0])
                 .with_min_inner_size([320.0, 180.0]),
-            wgpu_options: graphics(&config),
+            wgpu_options,
             ..Default::default()
         };
         eframe::run_native(
             "Show Me",
             options,
             Box::new(move |cc| {
+                if let Some(watch) = &watch {
+                    watch.start()?;
+                }
                 // Ctrl+C, a logout or `kill` close the window the normal way,
                 // so an open recording is completed like on any other exit.
                 let signal_ctx = cc.egui_ctx.clone();

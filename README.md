@@ -206,6 +206,17 @@ connection that stalls for 5 seconds is closed and a new one made 2 seconds late
 default bitrate is 1500 kbit/s, which keeps the picture moving even when the link is weak;
 up to 2500 gives a sharper picture on a link that is good all the time.
 
+## Graphics
+
+The window draws through wgpu and needs DirectX 12, Vulkan or OpenGL 3.3 (on a phone Vulkan
+or OpenGL ES 3.0). A Windows PC whose graphics driver offers Vulkan draws through Vulkan,
+otherwise through DirectX 12. When the first graphics adapter cannot draw the window, Show Me
+on Windows tries the next: the other graphics cards, then WARP, the software renderer that
+comes with Windows (it works without a graphics card, in a virtual machine for example, but
+slowly), then OpenGL. When none can, a message says what was tried and the program ends.
+`SHOWME_GPU=software` starts it on a software renderer straight away (WARP; on Linux lavapipe
+or llvmpipe).
+
 ## ffmpeg
 
 Recording and streaming are done by `ffmpeg`, which the app starts in the background. The
